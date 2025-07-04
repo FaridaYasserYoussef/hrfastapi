@@ -6,8 +6,9 @@ from pathlib import Path
 import shutil
 import uuid
 from utils.util_functions import *
+from utils.util_exceptions import *
 from fastapi.staticfiles import StaticFiles
-
+import os
 app = FastAPI()
 UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
 
@@ -40,11 +41,13 @@ async def upload_files(file: UploadFile = File(...)):
     dict_to_return  = {}
     if original_extension == "pdf":
         dict_to_return =  {
+        "detail": "success",
         "message": "File uploaded successfully",
         "file_path": str(save_path)
         }
     else:
         dict_to_return =  {
+            "detail": "success",
             "message": "File uploaded successfully",
             "file_path": str(save_path),
             "image_access_endpoint": "uploads/"+unique_filename
@@ -55,7 +58,29 @@ async def upload_files(file: UploadFile = File(...)):
 
 @app.post("/chat")
 async def chat_with_file(request: Request):
-    
+    try:
+        data = await request.json()
+        text, imageEndpoint = main_chat_function(data)
+        answer = {"detail": "success","text": text}
+        if imageEndpoint != "":
+            answer["hasImageEndpoint"] = True
+            answer["imageEndpoint"] = imageEndpoint
+        else:
+            answer["hasImageEndpoint"] = False
+        return {"answer": answer}
+    except InputTokenSurapassedError:
+        answer = {"detail": "fail", "message": "Surpassed input token limit"}
+        return {"answer": answer}
     
 
-    pass
+@app.post("/cancel_file_upload")
+async def cancel_upload_image(request: Request):
+    data = await request.json()
+    image_path = data["file_path"]
+    try:
+        if os.path.exists(image_path):
+            os.remove(image_path)
+            print("File deleted.")
+        return {"detail": "success"}
+    except:
+        return {"detail": "error"}

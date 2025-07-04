@@ -1,10 +1,12 @@
 import fitz  # PyMuPDF
 import tiktoken
-from dotenv import load_dotenv
+# from dotenv import load_dotenv
 from openai import OpenAI
 from utils.util_classes import *
+from utils.util_exceptions import *
 import base64
 import mimetypes
+from pathlib import Path
 
 def encode_image_to_data_url(image_path):
     mime_type, _ = mimetypes.guess_type(image_path)
@@ -54,7 +56,7 @@ def construct_llm_query(context, query):
         ]
     text_query = {
             "type" : "input_text",
-            "text": "answer this questions based on the above context in kuwaiti dialect: " + query
+            "text": "answer this questions based on the above context " + query
         }
     content.append(text_query)
     return content
@@ -74,18 +76,43 @@ def send_llm_query(content):
     print(response)
     return response.output[0].content[0].text
 
-def serialize_context(context_path):
-    pass
+def get_upload_dir():
+    # Get the project root directory (parent of utils)
+    project_root = Path(__file__).parent.parent
+    return project_root / "data" / "uploads"
+
+def serialize_context(context_path, query):
+    filename  = Path(context_path).name
+    original_extension = filename.split(".")[1]
+    if original_extension == "pdf":
+        file_path = str(get_upload_dir()) + "/" + filename
+        text = extract_text_from_pdf(file_path)
+        full_context = "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   "answer this questions based on the above context " + query
+        tokens = count_tokens(full_context)
+        if tokens > 32768:
+            raise InputTokenSurapassedError("Surpassed input token limit")
+        
+        context = TextCntxt("text", text)
+    else:
+        image_path =  str(get_upload_dir()) + "/" + filename
+        image_endpoint = '/uploads/' + filename
+        full_context ="you are the given image let the user chat with you" + "\n" +   "answer this questions based on the above context " + query
+        tokens = count_tokens(full_context)
+        if tokens > 32768:
+            raise InputTokenSurapassedError("Surpassed input token limit")
+        context = ImageCntxt("image", image_path, image_endpoint)
+    return context
+
 
 def main_chat_function(input_dict):
-    query = input_dict["query"]
-    context = serialize_context(input_dict["uploaded_file_path"])
-    # check if context is image or pdf and serialize it
-    # for pdf extract text
-    # count token and compare to token limit if it surpasses it stop 
-    # and return and error if not continue
-    #  and for image just give it the
-    # path and it will later be converted to a data url
-    # call frst the construct llm qury functio then pass its output
-    # to the  send_llm_query function whose output will be returned
-    pass
+    try:
+        uploaded_image_endpoint = ""
+        query = input_dict["query"]
+        context = serialize_context(input_dict["uploaded_file_path"], query)
+        content = construct_llm_query(context, query)
+        response = send_llm_query(content)
+        if isinstance(context, ImageCntxt):
+            uploaded_image_endpoint = context.image_endpoint
+        return response, uploaded_image_endpoint
+    except InputTokenSurapassedError:
+        raise InputTokenSurapassedError("Surpassed input token limit")

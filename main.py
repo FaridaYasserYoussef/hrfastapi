@@ -60,17 +60,18 @@ async def upload_files(file: UploadFile = File(...)):
 async def chat_with_file(request: Request):
     try:
         data = await request.json()
-        text = main_chat_function(data)
-        answer = {"detail": "success","text": text}
-        # if imageEndpoint != "":
-        #     answer["hasImageEndpoint"] = True
-        #     answer["imageEndpoint"] = imageEndpoint
-        # else:
-        #     answer["hasImageEndpoint"] = False
+        text, chat_name = main_chat_function(data)
+        if chat_name == "":
+            answer = {"detail": "success","text": text, "is_first": False}
+        else:
+            answer = {"detail": "success","text": text, "is_first": True, "chat_name": chat_name}
         return {"answer": answer}
     except InputTokenSurapassedError:
         answer = {"detail": "fail", "message": "Surpassed input token limit"}
         return {"answer": answer}
+    except InvalidResponse:
+        answer = {"detail": "fail", "message": "Invalid LLM response"}
+
     
 
 @app.post("/cancel_file_upload")

@@ -106,13 +106,13 @@ def serialize_context(context_path, query):
 
 def main_chat_function(input_dict):
     try:
-        uploaded_image_endpoint = ""
+        # uploaded_image_endpoint = ""
         query = input_dict["query"]
         context = serialize_context(input_dict["uploaded_file_path"], query)
         content = construct_llm_query(context, query)
         response = send_llm_query(content)
-        if isinstance(context, ImageCntxt):
-            uploaded_image_endpoint = context.image_endpoint
-        return response, uploaded_image_endpoint
+        # if isinstance(context, ImageCntxt):
+            # uploaded_image_endpoint = context.image_endpoint
+        return response
     except InputTokenSurapassedError:
         raise InputTokenSurapassedError("Surpassed input token limit")

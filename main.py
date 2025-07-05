@@ -50,7 +50,7 @@ async def upload_files(file: UploadFile = File(...)):
             "detail": "success",
             "message": "File uploaded successfully",
             "file_path": str(save_path),
-            "image_access_endpoint": "uploads/"+unique_filename
+            "image_access_endpoint": "/uploads/"+unique_filename
         
         }
     return dict_to_return
@@ -60,13 +60,13 @@ async def upload_files(file: UploadFile = File(...)):
 async def chat_with_file(request: Request):
     try:
         data = await request.json()
-        text, imageEndpoint = main_chat_function(data)
+        text = main_chat_function(data)
         answer = {"detail": "success","text": text}
-        if imageEndpoint != "":
-            answer["hasImageEndpoint"] = True
-            answer["imageEndpoint"] = imageEndpoint
-        else:
-            answer["hasImageEndpoint"] = False
+        # if imageEndpoint != "":
+        #     answer["hasImageEndpoint"] = True
+        #     answer["imageEndpoint"] = imageEndpoint
+        # else:
+        #     answer["hasImageEndpoint"] = False
         return {"answer": answer}
     except InputTokenSurapassedError:
         answer = {"detail": "fail", "message": "Surpassed input token limit"}

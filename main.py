@@ -78,10 +78,10 @@ async def chat_with_file(request: Request):
 @app.post("/cancel_file_upload")
 async def cancel_upload_image(request: Request):
     data = await request.json()
-    image_path = data["file_path"]
+    file_path = data["file_path"]
     try:
-        if os.path.exists(image_path):
-            os.remove(image_path)
+        if os.path.exists(file_path):
+            os.remove(file_path)
             print("File deleted.")
         return {"detail": "success"}
     except:

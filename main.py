@@ -35,6 +35,7 @@ async def upload_files(file: UploadFile = File(...)):
         return {"message": "error: file type is not allowed"}
     unique_filename = f"{uuid.uuid4()}.{original_extension}"
     save_path = str(UPLOAD_DIR) + "/" + unique_filename
+    print(save_path)
     with open(save_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
     

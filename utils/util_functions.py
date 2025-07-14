@@ -118,9 +118,9 @@ def serialize_context(context_path, query, is_first):
         }}
 
         Do not include any explanations or text outside the JSON.
-        Format the content of your answer in HTML rather than Markdown.
+        
         User question: {query}
-        """.format(**args) if is_first == True else "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   "answer this questions based on the above context " + query + "\n" + "Format the content of your answer in HTML rather than Markdown."
+        """.format(**args) if is_first == True else "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   "answer this questions based on the above context " + query
         tokens = count_tokens(full_context_with_query)
         if tokens > 32768:
             raise InputTokenSurapassedError("Surpassed input token limit")
@@ -141,10 +141,9 @@ def serialize_context(context_path, query, is_first):
         }}
 
         Do not include any explanations or text outside the JSON.
-        Format the content of your answer in HTML rather than Markdown.
+
         User question: {query}
-        """.format(**args) if is_first == True else "you are the given image let the user chat with you" + "\n" +   "answer this questions based on the above context " + query + "\n" + "Format the content of your answer in HTML rather than Markdown."
-        tokens = count_tokens(full_context_with_query)
+        """.format(**args) if is_first == True else "you are the given image let the user chat with you" + "\n" +   "answer this questions based on the above context " + query 
         if tokens > 32768:
             raise InputTokenSurapassedError("Surpassed input token limit")
         context = ImageCntxt("image", full_context_with_query, image_path, image_endpoint)

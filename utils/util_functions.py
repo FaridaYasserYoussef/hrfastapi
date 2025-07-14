@@ -55,26 +55,26 @@ def construct_llm_query(context, query, isFirst):
        
         }
         ]
-    args = {"query": query}
-    query_content = """
-        You are given a context (e.g. from a PDF or image) followed by a user question.
-        Using only the provided context, answer the user's question accurately.
-        Then, generate a short, relevant title for the chat based on the content and the question.
+    # args = {"query": query}
+    # query_content = """
+    #     You are given a context (e.g. from a PDF or image) followed by a user question.
+    #     Using only the provided context, answer the user's question accurately.
+    #     Then, generate a short, relevant title for the chat based on the content and the question.
 
-        Respond strictly in the following JSON format, and only output the JSON:
-        {{
-        "answer_to_message": "<your answer here>",
-        "chat_name": "<relevant chat name here>"
-        }}
+    #     Respond strictly in the following JSON format, and only output the JSON:
+    #     {{
+    #     "answer_to_message": "<your answer here>",
+    #     "chat_name": "<relevant chat name here>"
+    #     }}
 
-        Do not include any explanations or text outside the JSON.
+    #     Do not include any explanations or text outside the JSON.
 
-        User question: {query}
-        """.format(**args) if isFirst ==  True else  "answer this questions based on the above context " + query
+    #     User question: {query}
+    #     """.format(**args) if isFirst ==  True else  "answer this questions based on the above context " + query
     
     text_query = {
             "type" : "input_text",
-            "text": query_content
+            "text": context.query
         }
     content.append(text_query)
     return content
@@ -106,7 +106,7 @@ def serialize_context(context_path, query, is_first):
     if original_extension == "pdf":
         file_path = str(get_upload_dir()) + "/" + filename
         text = extract_text_from_pdf(file_path)
-        full_context = "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   """
+        full_context_with_query = "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   """
         You are given a context (e.g. from a PDF or image) followed by a user question.
         Using only the provided context, answer the user's question accurately.
         Then, generate a short, relevant title for the chat based on the content and the question.
@@ -118,18 +118,18 @@ def serialize_context(context_path, query, is_first):
         }}
 
         Do not include any explanations or text outside the JSON.
-
+        Format the content of your answer in HTML rather than Markdown.
         User question: {query}
-        """.format(**args) if is_first == True else "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   "answer this questions based on the above context " + query
-        tokens = count_tokens(full_context)
+        """.format(**args) if is_first == True else "you are the given pdf text let the user chat with you" + "\n"+ text+ "\n" +   "answer this questions based on the above context " + query + "\n" + "Format the content of your answer in HTML rather than Markdown."
+        tokens = count_tokens(full_context_with_query)
         if tokens > 32768:
             raise InputTokenSurapassedError("Surpassed input token limit")
         
-        context = TextCntxt("text", text)
+        context = TextCntxt("text", full_context_with_query, text)
     else:
         image_path =  str(get_upload_dir()) + "/" + filename
         image_endpoint = '/uploads/' + filename
-        full_context = "you are the given image let the user chat with you" + "\n" +  """
+        full_context_with_query = "you are the given image let the user chat with you" + "\n" +  """
         You are given a context (e.g. from a PDF or image) followed by a user question.
         Using only the provided context, answer the user's question accurately.
         Then, generate a short, relevant title for the chat based on the content and the question.
@@ -141,13 +141,13 @@ def serialize_context(context_path, query, is_first):
         }}
 
         Do not include any explanations or text outside the JSON.
-
+        Format the content of your answer in HTML rather than Markdown.
         User question: {query}
-        """.format(**args) if is_first == True else "you are the given image let the user chat with you" + "\n" +   "answer this questions based on the above context " + query
-        tokens = count_tokens(full_context)
+        """.format(**args) if is_first == True else "you are the given image let the user chat with you" + "\n" +   "answer this questions based on the above context " + query + "\n" + "Format the content of your answer in HTML rather than Markdown."
+        tokens = count_tokens(full_context_with_query)
         if tokens > 32768:
             raise InputTokenSurapassedError("Surpassed input token limit")
-        context = ImageCntxt("image", image_path, image_endpoint)
+        context = ImageCntxt("image", full_context_with_query, image_path, image_endpoint)
     return context
 
 

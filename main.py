@@ -1,10 +1,11 @@
 # main.py
-
+from fastapi.responses import StreamingResponse
 from fastapi import FastAPI, Request, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 import shutil
 import uuid
+from utils.util_functions_stream import *
 from utils.util_functions import *
 from utils.util_exceptions import *
 from fastapi.staticfiles import StaticFiles
@@ -73,7 +74,21 @@ async def chat_with_file(request: Request):
     except InvalidResponse:
         answer = {"detail": "fail", "message": "Invalid LLM response"}
 
-    
+@app.post("/chat")
+async def chat_with_file(request: Request):
+    try:
+        data = await request.json()
+        text, chat_name = main_chat_function(data)
+        if chat_name == "":
+            answer = {"detail": "success","text": text, "is_first": False}
+        else:
+            answer = {"detail": "success","text": text, "is_first": True, "chat_name": chat_name}
+        return {"answer": answer}
+    except InputTokenSurapassedError:
+        answer = {"detail": "fail", "message": "Surpassed input token limit"}
+        return {"answer": answer}
+    except InvalidResponse:
+        answer = {"detail": "fail", "message": "Invalid LLM response"}
 
 @app.post("/cancel_file_upload")
 async def cancel_upload_image(request: Request):
@@ -86,3 +101,30 @@ async def cancel_upload_image(request: Request):
         return {"detail": "success"}
     except:
         return {"detail": "error"}
+
+
+@app.post("/chat_stream")
+async def chat_with_file_stream(request: Request):
+    try:
+        data = await request.json()
+        print(data)
+        def generate_response():
+            stream = main_chat_function_stream(data)
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            yield f"data: {json.dumps({'content': '[DONE]'})}\n\n"
+
+        return StreamingResponse(
+            generate_response(),
+            media_type = "text/event-stream",
+            headers = {
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "Access-Control-Allow-Origin": "*"
+            }
+        )
+    except InputTokenSurapassedError:
+        answer = {"detail": "fail", "message": "Surpassed input token limit"}
+        return {"answer": answer}
+    

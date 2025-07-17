@@ -113,7 +113,7 @@ async def chat_with_file_stream(request: Request):
             for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
                     yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
-            yield f"data: {json.dumps({'content': '[DONE]'})}\n\n"
+            # yield f"data: {json.dumps({'content': '[DONE]'})}\n\n"
 
         return StreamingResponse(
             generate_response(),

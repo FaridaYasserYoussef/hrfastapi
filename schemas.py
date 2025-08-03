@@ -1,0 +1,77 @@
+from pydantic import BaseModel
+from datetime import datetime
+from typing import List, Optional
+
+class ResumeBase(BaseModel):
+    title: str
+    file_path: str
+    report_md: Optional[str] = None
+
+class ResumeCreate(ResumeBase):
+    chat_id : int
+
+class Resume(ResumeBase):
+    id : int
+    chat_id: int
+
+    class Config:
+        from_attributes = True
+
+class ChatBase(BaseModel):
+    title : str
+    job_description: Optional[str] = None
+    jd_generation_prompt: Optional[str] = None
+    rubric: Optional[str] = None
+    greater_than_accept: int
+    border_line_start: int
+    border_line_end: int
+    less_than_reject: int
+    date_created: datetime
+
+class ChatCreate(ChatBase):
+    pass
+
+class Chat(ChatBase):
+    id: int
+    resumes: List[Resume] = []
+
+    class Config:
+        from_attributes = True
+
+class ChatWithResumes(Chat):
+    resumes: List[Resume]
+
+
+class DeleteChatRequest(BaseModel):
+    chat_id: int
+
+class EditChatBorderLineEndRequest(BaseModel):
+    chat_id: int
+    border_line_end: int
+
+class EditChatBorderLineStartRequest(BaseModel):
+    chat_id: int
+    border_line_start: int
+
+class EditChatLessThanRejectRequest(BaseModel):
+    chat_id: int
+    less_than_reject: int
+
+class EditChatGreaterThanAcceptRequest(BaseModel):
+    chat_id: int
+    greater_than_accept: int
+
+class EditChatTitleRequest(BaseModel):
+    chat_id: int
+    title: str
+
+class EditJobDescriptionRequest(BaseModel):
+    chat_id: int
+    job_description: str
+
+class GenerateJobDescriptionRequest(BaseModel):
+    chat_id: int
+    jd_generation_prompt: str
+
+class GenerateRubricRequest(BaseModel):
+    chat_id: int

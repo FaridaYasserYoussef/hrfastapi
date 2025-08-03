@@ -1,6 +1,6 @@
 # main.py
 from fastapi.responses import StreamingResponse
-from fastapi import FastAPI, Request, File, UploadFile
+from fastapi import FastAPI, Request, File, UploadFile, Depends, HTTPException, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 import shutil
@@ -10,6 +10,12 @@ from utils.util_functions import *
 from utils.util_exceptions import *
 from fastapi.staticfiles import StaticFiles
 import os
+from sqlalchemy.orm import Session
+from typing import List
+import models, schemas
+from database import engine, get_db, SessionLocal
+
+models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
 UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
 
@@ -27,9 +33,41 @@ app.add_middleware(
 def read_root():
     return {"message": "Hello, FastAPI!"}
 
+@app.post("/upload_rubric_as_excel")
+async def upload_rubric_as_excel(file: UploadFile = File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
+    try:
+        meta = {}
+        if metadata:
+            meta = json.loads(metadata)
+        chat_id = meta.get("chatId")          
+        original_extension = Path(file.filename).suffix.lower().lstrip(".")
+        allowed_extensions = {"xlsx", "xls"}
+        if original_extension not in allowed_extensions:
+            return {"message": "error: file type is not allowed"}
+        unique_filename = f"{uuid.uuid4()}.{original_extension}"
+        save_path = str(UPLOAD_DIR) + "/" + unique_filename
+        print(save_path)
+        with open(save_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        md_rubric = excel_to_md(unique_filename)
+        db_chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
+        db_chat.rubric = md_rubric
+        db.commit()
+        return {"detail": "success"}
+    except Exception as e:
+        return {"detail": "fail", "message": str(e)}
+    
+
+
 
 @app.post("/upload_file")
-async def upload_files(file: UploadFile = File(...)):
+async def upload_files(file: UploadFile = File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
+    meta = {}
+    if metadata:
+        meta = json.loads(metadata)
+    chat_id = meta.get("chatId")          
+    file_name = meta.get("fileName")
+
     original_extension = Path(file.filename).suffix.lower().lstrip(".")
     allowed_extensions = {"jpg", "png", "jpeg", "pdf"}
     if original_extension not in allowed_extensions:
@@ -40,13 +78,24 @@ async def upload_files(file: UploadFile = File(...)):
     with open(save_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
     
+    
     dict_to_return  = {}
     if original_extension == "pdf":
+        db_resume = models.Resume(
+        title=file_name,
+        file_path=save_path,
+        chat_id=chat_id
+        )
+        db.add(db_resume)
+        db.commit()
+        db.refresh(db_resume)
         dict_to_return =  {
         "detail": "success",
         "message": "File uploaded successfully",
-        "file_path": str(save_path)
+        "file_path": str(save_path),
+        "resume_id": db_resume.id
         }
+    
     else:
         dict_to_return =  {
             "detail": "success",
@@ -91,13 +140,15 @@ async def chat_with_file(request: Request):
         answer = {"detail": "fail", "message": "Invalid LLM response"}
 
 @app.post("/cancel_file_upload")
-async def cancel_upload_image(request: Request):
+async def cancel_upload_image(request: Request, db: Session = Depends(get_db)):
     data = await request.json()
     file_path = data["file_path"]
     try:
         if os.path.exists(file_path):
             os.remove(file_path)
-            print("File deleted.")
+            db_resume = db.query(models.Resume).filter(models.Resume.id == data["resume_id"]).first()
+            db.delete(db_resume)
+            db.commit()
         return {"detail": "success"}
     except:
         return {"detail": "error"}
@@ -128,3 +179,178 @@ async def chat_with_file_stream(request: Request):
         answer = {"detail": "fail", "message": "Surpassed input token limit"}
         return {"answer": answer}
     
+@app.post("/generate_job_description")
+async def generate_job_description(payload: schemas.GenerateJobDescriptionRequest, db : Session = Depends(get_db)):
+    db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+    db_chat.jd_generation_prompt = payload.jd_generation_prompt
+    db.commit()
+    def generate_response():
+        local_db = SessionLocal()
+        try:
+            db_chat_local = local_db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+            stream = generate_jd_based_on_prompt(payload.jd_generation_prompt)
+            generated_jd = ""
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    generated_jd += chunk.choices[0].delta.content
+                    # db_chat_local.job_description = generated_jd
+                    # print("saved so far is " + db_chat_local.job_description)  
+                    # local_db.commit()
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            db_chat_local.job_description = generated_jd
+            db_chat_local.rubric = None
+            local_db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+            local_db.commit()
+        finally:
+            local_db.close()
+
+    return StreamingResponse(
+        generate_response(),
+        media_type= "text/event-stream",
+        headers= {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*"
+        }
+    )
+
+
+@app.post("/generate_rubric")
+async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):
+    
+    def generate_response():
+        local_db = SessionLocal()
+        try:
+            db_chat_local = local_db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+            job_description = db_chat_local.job_description
+            stream = generate_rubric_based_on_jd(job_description)
+            generated_rubric = ""
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    generated_rubric += chunk.choices[0].delta.content
+                    # db_chat_local.rubric = generated_rubric  
+                    # local_db.commit()
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            db_chat_local.rubric = generated_rubric
+            local_db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+            local_db.commit()
+        finally:
+            local_db.close()
+
+    return StreamingResponse(
+        generate_response(),
+        media_type= "text/event-stream",
+        headers= {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*"
+        }
+    )
+
+
+
+@app.post("/get_all_chats", response_model= List[schemas.Chat])
+async def get_all_chats(db : Session = Depends(get_db)):
+    chats = db.query(models.Chat).all()
+    if(len(chats) == 0):
+        new_chat = models.Chat()
+        db.add(new_chat)
+        db.commit()
+        db.refresh(new_chat)
+        chats = db.query(models.Chat).all()
+    return chats
+
+
+@app.post("/edit_chat_title", response_model= schemas.Chat)
+async def edit_chat_title(payload : schemas.EditChatTitleRequest, db : Session = Depends(get_db)):
+        print("called edit title endpoint")
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.title = payload.title
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+
+@app.post("/edit_chat_greater_than_accept", response_model= schemas.Chat)
+async def edit_chat_greater_than_accept(payload: schemas.EditChatGreaterThanAcceptRequest, db : Session = Depends(get_db)):
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.greater_than_accept = payload.greater_than_accept
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+@app.post("/edit_chat_less_than_reject", response_model= schemas.Chat)
+async def edit_chat_less_than_reject(payload: schemas.EditChatLessThanRejectRequest, db : Session = Depends(get_db)):
+        
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.less_than_reject = payload.less_than_reject
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+@app.post("/edit_chat_border_line_start", response_model= schemas.Chat)
+async def edit_chat_border_line_start(payload: schemas.EditChatBorderLineStartRequest, db : Session = Depends(get_db)):
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.border_line_start = payload.border_line_start
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+@app.post("/edit_chat_border_line_end", response_model= schemas.Chat)
+async def edit_chat_border_line_end(payload: schemas.EditChatBorderLineEndRequest, db : Session = Depends(get_db)):
+        
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.border_line_end = payload.border_line_end
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+
+@app.post("/delete_chat")
+async def delete_chat( payload : schemas.DeleteChatRequest, db: Session = Depends(get_db)):
+     try:
+        #   data = await request.json()
+          db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+          if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+          db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+          db.delete(db_chat)
+          db.commit()
+          return {"detail": "success"}
+     except Exception as e:
+         return {"detail": "fail", "message": str(e)}
+     
+@app.post("/create_chat", response_model= schemas.Chat)
+async def create_chat(chat: schemas.ChatCreate, db: Session = Depends(get_db)):
+    db_chat = models.Chat(**chat.dict())
+    db.add(db_chat)
+    db.commit()
+    db.refresh(db_chat)
+    return db_chat
+
+
+@app.post("/edit_chat_job_description", response_model= schemas.Chat)
+async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, db : Session = Depends(get_db)):
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.job_description = payload.job_description
+        db_chat.rubric = None
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat

@@ -1,6 +1,7 @@
 import fitz  # PyMuPDF
 import tiktoken
 # from dotenv import load_dotenv
+import pandas as pd
 from openai import OpenAI
 from utils.util_classes import *
 from utils.util_exceptions import *
@@ -159,3 +160,53 @@ def main_chat_function_stream(input_dict):
         return stream
     except InputTokenSurapassedError:
         raise InputTokenSurapassedError("Surpassed input token limit")
+
+
+def excel_to_md(filename):
+    df = pd.read_excel(str(get_upload_dir_stream()) + "/" + filename)
+    markdown_table = df.to_markdown(index= False)
+    return markdown_table
+
+def generate_jd_based_on_prompt(prompt):
+    content = [
+        {
+        "type": "text",
+        "text": "generate a job description based on the provided prompt. do not include a comment or explanation in your answer just the job description. The job description only includes the job summary and responsibilities."
+        },
+         {
+        "type": "text",
+        "text": prompt
+        }
+        ]
+    stream = send_llm_query_stream(content)
+    return stream
+
+def generate_rubric_based_on_jd(job_description):
+    content = [
+        {
+        "type": "text",
+        "text": """
+                You are an expert HR evaluator. I will provide a job description, and your task is to create 
+                a candidate evaluation scoring rubric in Markdown table format.
+
+                The rubric should have four columns:
+                1. Area to score : The key skill, competency, or qualification area relevant to the role.
+                2. Weight : The maximum points that can be awarded for this area.
+                3. What “full marks” looks like : A concise description of what an ideal candidate demonstrates for full points.
+                4. Partial credit guidance : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+
+                Guidelines:
+                - The table should be well-structured Markdown, ready to paste into a document.
+                - Assign weights that sum up to 100 points.
+                - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
+                - Make the “What full marks looks like” and “Partial-credit guidance” concrete and measurable where possible.
+                - Output only the markdown table and nothing else.
+                """
+        },
+         {
+        "type": "text",
+        "text": "Job Description \n " + job_description
+        }
+        ]
+    stream = send_llm_query_stream(content)
+    return stream

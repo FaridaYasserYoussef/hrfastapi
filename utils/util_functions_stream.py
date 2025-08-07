@@ -163,7 +163,8 @@ def main_chat_function_stream(input_dict):
 
 
 def excel_to_md(filename):
-    df = pd.read_excel(str(get_upload_dir_stream()) + "/" + filename)
+    # str(get_upload_dir_stream()) + "/" + 
+    df = pd.read_excel(filename)
     markdown_table = df.to_markdown(index= False)
     return markdown_table
 

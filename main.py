@@ -39,7 +39,12 @@ async def upload_rubric_as_excel(file: UploadFile = File(...), metadata: str = F
         meta = {}
         if metadata:
             meta = json.loads(metadata)
-        chat_id = meta.get("chatId")          
+        # chat_id = meta.get("chatId")
+        # edit_mode = meta.get("edit_mode")
+        # db_chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
+        # if edit_mode == True:
+        #         db_chat.resumes = []
+        #         db.commit          
         original_extension = Path(file.filename).suffix.lower().lstrip(".")
         allowed_extensions = {"xlsx", "xls"}
         if original_extension not in allowed_extensions:
@@ -49,16 +54,28 @@ async def upload_rubric_as_excel(file: UploadFile = File(...), metadata: str = F
         print(save_path)
         with open(save_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
-        md_rubric = excel_to_md(unique_filename)
-        db_chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
-        db_chat.rubric = md_rubric
-        db.commit()
-        return {"detail": "success"}
+        # md_rubric = excel_to_md(unique_filename)
+        # db_chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
+        # db_chat.rubric = md_rubric
+        # db.commit()
+        print(str(save_path))
+        return {"detail": "success", "file_path": str(save_path)}
     except Exception as e:
         return {"detail": "fail", "message": str(e)}
     
 
+@app.post("/cancel_excel_rubric_upload")
+async def cancel_upload_image(request: Request):
+    data = await request.json()
+    file_path = data["file_path"]
+    try:
+        if os.path.exists(file_path):
+            os.remove(file_path)
 
+        return {"detail": "success"}
+    except Exception as e:
+        print("an error occured: " + str(e))
+        return {"detail": "error"}
 
 @app.post("/upload_file")
 async def upload_files(file: UploadFile = File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
@@ -139,7 +156,7 @@ async def chat_with_file(request: Request):
     except InvalidResponse:
         answer = {"detail": "fail", "message": "Invalid LLM response"}
 
-@app.post("/cancel_file_upload")
+@app.post("/cancel_resume_upload")
 async def cancel_upload_image(request: Request, db: Session = Depends(get_db)):
     data = await request.json()
     file_path = data["file_path"]
@@ -182,6 +199,9 @@ async def chat_with_file_stream(request: Request):
 @app.post("/generate_job_description")
 async def generate_job_description(payload: schemas.GenerateJobDescriptionRequest, db : Session = Depends(get_db)):
     db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+    if payload.edit_mode == True:
+            db_chat.rubric = None
+            db.commit
     db_chat.jd_generation_prompt = payload.jd_generation_prompt
     db.commit()
     def generate_response():
@@ -214,10 +234,32 @@ async def generate_job_description(payload: schemas.GenerateJobDescriptionReques
         }
     )
 
+@app.post("/process_excel_rubric_to_md")
+async def process_excel_rubric_to_md(payload: schemas.GenerateRubricFromExcelRequest, db : Session = Depends(get_db)):
+    try:
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if payload.edit_mode == True:
+                db_chat.resumes = []
+                db.commit
+        print("received file path in process_excel_rubric_to_md",payload.file_path)
+        md_rubric = excel_to_md(payload.file_path)
+        print(md_rubric)
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        db_chat.rubric = md_rubric
+        db.commit()
+        file_path = Path(payload.file_path)
+        if file_path.exists():
+            file_path.unlink()  # Deletes the file safely
+        return {"detail": "success", "md_rubric": md_rubric}
+    except Exception as e:
+         return {"detail": "fail", "error": str(e)}
 
 @app.post("/generate_rubric")
 async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):
-    
+    db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+    if payload.edit_mode == True:
+            db_chat.resumes = []
+            db.commit
     def generate_response():
         local_db = SessionLocal()
         try:
@@ -346,6 +388,9 @@ async def create_chat(chat: schemas.ChatCreate, db: Session = Depends(get_db)):
 @app.post("/edit_chat_job_description", response_model= schemas.Chat)
 async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, db : Session = Depends(get_db)):
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if payload.edit_mode == True:
+            db_chat.rubric = None
+            db.commit
         if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.job_description = payload.job_description

@@ -66,12 +66,20 @@ class EditChatTitleRequest(BaseModel):
     title: str
 
 class EditJobDescriptionRequest(BaseModel):
+    edit_mode: bool
     chat_id: int
     job_description: str
 
 class GenerateJobDescriptionRequest(BaseModel):
+    edit_mode: bool
     chat_id: int
     jd_generation_prompt: str
 
 class GenerateRubricRequest(BaseModel):
+    edit_mode: bool
     chat_id: int
+
+class GenerateRubricFromExcelRequest(BaseModel):
+    edit_mode: bool
+    chat_id: int
+    file_path: str

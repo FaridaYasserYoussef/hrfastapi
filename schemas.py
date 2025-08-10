@@ -83,3 +83,8 @@ class GenerateRubricFromExcelRequest(BaseModel):
     edit_mode: bool
     chat_id: int
     file_path: str
+
+
+class EditRubricRequest(BaseModel):
+    chat_id: int
+    rubric: str

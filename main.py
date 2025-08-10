@@ -240,7 +240,7 @@ async def process_excel_rubric_to_md(payload: schemas.GenerateRubricFromExcelReq
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
         if payload.edit_mode == True:
                 db_chat.resumes = []
-                db.commit
+                db.commit()
         print("received file path in process_excel_rubric_to_md",payload.file_path)
         md_rubric = excel_to_md(payload.file_path)
         print(md_rubric)
@@ -253,6 +253,17 @@ async def process_excel_rubric_to_md(payload: schemas.GenerateRubricFromExcelReq
         return {"detail": "success", "md_rubric": md_rubric}
     except Exception as e:
          return {"detail": "fail", "error": str(e)}
+    
+@app.post("/save_rubric")
+async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends(get_db)):
+    try:
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        db_chat.rubric = payload.rubric
+        db_chat.resumes = []
+        db.commit()
+        return {"detail": "success"}
+    except Exception as e:
+        return {"detail": "fail", "message": str(e)}
 
 @app.post("/generate_rubric")
 async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):

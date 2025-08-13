@@ -88,3 +88,8 @@ class GenerateRubricFromExcelRequest(BaseModel):
 class EditRubricRequest(BaseModel):
     chat_id: int
     rubric: str
+
+
+class GenerateResumeReportRequest(BaseModel):
+    chat_id: int
+    resume_id: int

@@ -211,3 +211,80 @@ def generate_rubric_based_on_jd(job_description):
         ]
     stream = send_llm_query_stream(content)
     return stream
+
+
+def generate_resume_report(job_description, resume_text, acceptance_threshold, rejection_threshold, borderline_start_threshold, borderline_end_threshold, scoring_rubric):
+    metra_Group_Depts = [
+    "Sales",
+    "Marketing",
+    "Business Development",
+    "Customer Support",
+    "Technical Support",
+    "IT",
+    "Software Development",
+    "Product Management",
+    "Human Resources",
+    "Finance",
+    "Accounting",
+    "Procurement",
+    "Logistics",
+    "Supply Chain",
+    "Operations",
+    "Legal",
+    "Quality Assurance",
+    "Research & Development",
+    "Training & Development",
+    "Public Relations"
+    ]
+    SYS_HR=f"""
+            You are an HR talent-screener. First read the job description (JD) and the scoring rubric provided. Then read a candidate CV (plain text).
+
+            Scoring rubric:
+            {scoring_rubric}
+            Job Description:
+            {job_description}
+            Task:
+
+            Extract the candidate’s evidence relevant to each criterion. Quote short phrases in “” and add line numbers if available.
+
+            Assign a 0-to-full-marks score per criterion following the rubric. Show a table.
+
+            Sum to a Total /100.
+            Interpretation bands
+            • ≥ {acceptance_threshold} pts → Accept (invite to final interview)
+
+            • {borderline_start_threshold} – {borderline_end_threshold} pts → Borderline (hold for second look / consider related sales roles)
+
+            • < {rejection_threshold} pts → Reject — but still note any alternative-fit departments.based on the metra group company Departments given by {metra_Group_Depts}
+
+            Output a JSON object with the following structure:
+            {{
+            "Name" : "Candidate Name",
+            "Age":extracted from CV,
+            "Current Position": "Current Job Title",
+            "Current Company": "Current Employer",
+            "scores": {{ "experience": …, "kpis": …, … }},
+            "total": …,
+            "decision": "Accept|Borderline|Reject",
+            "reasoning": "...",
+            "alt_fit_suggestions": ["Dept A", "Dept B"]  // empty if Accept
+            }}
+            • Be terse yet clear.
+            • Use bullet points inside “reasoning”.
+            • Do not hallucinate information absent from the CV.
+            • End with the JSON block only.
+
+            
+            Resume text:
+            {resume_text}
+            """
+    
+    content = [
+        {
+        "type": "text",
+        "text": SYS_HR
+        },
+         
+        ]
+    stream = send_llm_query_stream(content)
+    return stream

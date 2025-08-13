@@ -65,7 +65,7 @@ async def upload_rubric_as_excel(file: UploadFile = File(...), metadata: str = F
     
 
 @app.post("/cancel_excel_rubric_upload")
-async def cancel_upload_image(request: Request):
+async def cancel_upload_rubric(request: Request):
     data = await request.json()
     file_path = data["file_path"]
     try:
@@ -76,6 +76,51 @@ async def cancel_upload_image(request: Request):
     except Exception as e:
         print("an error occured: " + str(e))
         return {"detail": "error"}
+
+@app.post("/upload_resume_as_pdf")
+async def upload_resume_as_pdf(file: UploadFile = File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
+    try:
+        meta = {}
+        if metadata:
+            meta = json.loads(metadata)         
+        original_extension = Path(file.filename).suffix.lower().lstrip(".")
+        allowed_extensions = {"pdf"}
+        if original_extension not in allowed_extensions:
+            return {"message": "error: file type is not allowed"}
+        unique_filename = f"{uuid.uuid4()}.{original_extension}"
+        save_path = str(UPLOAD_DIR) + "/" + unique_filename
+        print(save_path)
+        with open(save_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+        print(str(save_path))
+        db_resume = models.Resume(
+                title=file.filename,
+                file_path=save_path,
+                chat_id=meta["chat_id"]
+        )
+        db.add(db_resume)
+        db.commit()
+        db.refresh(db_resume)
+        return db_resume
+        # return {"detail": "success", "file_path": str(save_path)}
+    except Exception as e:
+        return {"detail": "fail", "message": str(e)}
+
+@app.post("/cancel_pdf_resume_upload")
+async def cancel_pdf_resume_upload(request: Request, db: Session = Depends(get_db)):
+    data = await request.json()
+    file_path = data["file_path"]
+    resume_id = data["resume_id"]
+    try:
+        if os.path.exists(file_path):
+            os.remove(file_path)
+        db_resume = db.query(models.Resume).filter(models.Resume.id == resume_id).first()
+        db.delete(db_resume)
+        return {"detail": "success"}
+    except Exception as e:
+        print("an error occured: " + str(e))
+        return {"detail": "error"}
+    
 
 @app.post("/upload_file")
 async def upload_files(file: UploadFile = File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
@@ -300,7 +345,43 @@ async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session =
         }
     )
 
+@app.post("/get_resume_analysis_result")
+async def get_resume_analysis_result(payload: schemas.GenerateResumeReportRequest, db: Session = Depends(get_db)):
+   
+    def generate_response():
+        local_db = SessionLocal()
+        try:
+            db_resume_local = local_db.query(models.Resume).filter(models.Resume.id == payload.resume_id).first()
+            db_chat_local = local_db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+            job_description = db_chat_local.job_description
+            rubric = db_chat_local.rubric
+            acceptance_threshold = db_chat_local.greater_than_accept
+            rejection_threshold = db_chat_local.less_than_reject
+            borderline_start_threshold = db_chat_local.border_line_start
+            borderline_end_threshold = db_chat_local.border_line_end
+            extracted_resume_text =  extract_text_from_pdf_stream(db_resume_local.file_path)
+            stream = generate_resume_report(job_description, extracted_resume_text, acceptance_threshold, rejection_threshold, borderline_start_threshold, borderline_end_threshold, rubric)
+            generated_report = ""
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    generated_rubric += chunk.choices[0].delta.content
+                    # db_chat_local.rubric = generated_rubric  
+                    # local_db.commit()
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            db_resume_local.report_md = generated_rubric
+            local_db.commit()
+        finally:
+            local_db.close()
 
+    return StreamingResponse(
+        generate_response(),
+        media_type= "text/event-stream",
+        headers= {
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*"
+        }
+    )
 
 @app.post("/get_all_chats", response_model= List[schemas.Chat])
 async def get_all_chats(db : Session = Depends(get_db)):
@@ -410,3 +491,5 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
         db.commit()
         db.refresh(db_chat)
         return db_chat
+
+

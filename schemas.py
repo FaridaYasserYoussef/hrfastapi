@@ -92,4 +92,6 @@ class EditRubricRequest(BaseModel):
 
 class GenerateResumeReportRequest(BaseModel):
     chat_id: int
-    resume_id: int
+    title : str
+    file_path : str
+    resume_id : int

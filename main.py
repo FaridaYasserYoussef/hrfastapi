@@ -14,6 +14,8 @@ from sqlalchemy.orm import Session
 from typing import List
 import models, schemas
 from database import engine, get_db, SessionLocal
+from sqlalchemy import text
+
 
 models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
@@ -98,12 +100,15 @@ async def upload_resume_as_pdf(file: UploadFile = File(...), metadata: str = For
                 file_path=save_path,
                 chat_id=meta["chatId"]
         )
+        next_id = db.execute(text("SELECT nextval('resumes_id_seq')")).scalar()
+        db_resume.id = next_id
         # db.add(db_resume)
         # db.commit()
         # db.refresh(db_resume)
         return {"detai": "success", "resume":db_resume}
         # return {"detail": "success", "file_path": str(save_path)}
     except Exception as e:
+        print(str(e))
         return {"detail": "fail", "message": str(e)}
 
 @app.post("/cancel_pdf_resume_upload")

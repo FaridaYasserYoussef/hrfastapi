@@ -24,7 +24,7 @@ class Resume(Base):
     title = Column(String)
     file_path = Column(String)
     chat_id = Column(Integer, ForeignKey("chats.id"))
-    report_md = Column(String, nullable= True)
+    report_md = Column(String, default= "")
     chat = relationship("Chat", back_populates= "resumes")
 
 

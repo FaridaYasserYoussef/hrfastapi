@@ -257,8 +257,9 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
 
             • < {rejection_threshold} pts → Reject — but still note any alternative-fit departments.based on the metra group company Departments given by {metra_Group_Depts}
 
-            Output a JSON object with the following structure:
-            {{
+           Output in an organized markdown format inclusing the following points. do not enclose the markdown with ```markdown ``` just plain markdown
+           
+            
             "Name" : "Candidate Name",
             "Age":extracted from CV,
             "Current Position": "Current Job Title",
@@ -268,11 +269,18 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
             "decision": "Accept|Borderline|Reject",
             "reasoning": "...",
             "alt_fit_suggestions": ["Dept A", "Dept B"]  // empty if Accept
-            }}
+             The structure is as follows:
+             - give the "Evidence Extraction Per Criterion" as a table in (A header befor it with "Evidence Extraction Per Criterion" )
+             with the following columns : [Area	Evidence,	Quotations (w/ line or context), 	Score (Partial/Full)]
+            - give the score as a table with the following columns: [Area,	Weight,	Score] (A header before it with "Score Table")
+            - give the decision (A header before it with Decision)
+            - give the Reasoning (A header before it with Reasoning)
+            - Give the Alternative Fit Suggestions (A header before it with "Alternative Fit Suggestions")
+            - add horizontal line seperators between each part of the structure
+            
             • Be terse yet clear.
             • Use bullet points inside “reasoning”.
             • Do not hallucinate information absent from the CV.
-            • End with the JSON block only.
 
             
             Resume text:

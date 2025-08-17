@@ -15,7 +15,10 @@ from typing import List
 import models, schemas
 from database import engine, get_db, SessionLocal
 from sqlalchemy import text
-
+from fastapi.responses import FileResponse
+from fastapi import BackgroundTasks
+import uuid
+from pdfitdown.pdfconversion import Converter
 
 models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
@@ -505,4 +508,20 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
         db.refresh(db_chat)
         return db_chat
 
+
+@app.post("/convert_md_to_pdf")
+async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfResponse):
+    try:
+        pdf_filename = f"data/converted_files/{uuid.uuid4()}.pdf"
+        md_filename = f"data/converted_files/{uuid.uuid4()}.md"
+        with open(md_filename, "w") as f:
+            f.write(payload.markdown)
+        converter = Converter()
+        converter.convert(file_path = md_filename, output_path = pdf_filename, title="test")
+        os.unlink(md_filename)
+        md_filename = None
+        return FileResponse(pdf_filename, media_type="application/pdf", filename="converted.pdf")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
 

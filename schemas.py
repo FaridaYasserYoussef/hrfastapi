@@ -96,5 +96,9 @@ class GenerateResumeReportRequest(BaseModel):
     file_path : str
     resume_id : int
 
-class ConvertMdToPdfResponse(BaseModel):
+class ConvertMdToPdfRequest(BaseModel):
     markdown: str
+
+
+class SetRubricToNullRequest(BaseModel):
+    chat_id: int

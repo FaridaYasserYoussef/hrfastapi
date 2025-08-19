@@ -498,7 +498,7 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
         if payload.edit_mode == True:
             db_chat.rubric = None
-            db.commit
+            db.commit()
         if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.job_description = payload.job_description
@@ -510,7 +510,7 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
 
 
 @app.post("/convert_md_to_pdf")
-async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfResponse):
+async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfRequest):
     try:
         pdf_filename = f"data/converted_files/{uuid.uuid4()}.pdf"
         md_filename = f"data/converted_files/{uuid.uuid4()}.md"
@@ -525,3 +525,11 @@ async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfResponse):
         raise HTTPException(status_code=500, detail=str(e))
     
 
+# @app.post("/set_rubric_to_null")
+# async def set_rubric_to_null(payload: schemas.SetRubricToNullRequest, db: Session = Depends(get_db)):
+#     try:
+#         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+#         db_chat.rubric = None
+#         db.commit()
+#     except:
+#         pass

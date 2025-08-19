@@ -202,6 +202,8 @@ def generate_rubric_based_on_jd(job_description):
                 - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
                 - Make the “What full marks looks like” and “Partial-credit guidance” concrete and measurable where possible.
                 - Output only the markdown table and nothing else.
+                - Make sure the markdown table is complete.
+                - Do not put a row for total 100 points in the table
                 """
         },
          {
@@ -277,7 +279,7 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
             - give the Reasoning (A header before it with Reasoning)
             - Give the Alternative Fit Suggestions (A header before it with "Alternative Fit Suggestions")
             - add horizontal line seperators between each part of the structure
-            
+
             • Be terse yet clear.
             • Use bullet points inside “reasoning”.
             • Do not hallucinate information absent from the CV.

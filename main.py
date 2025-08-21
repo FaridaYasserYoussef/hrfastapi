@@ -251,6 +251,7 @@ async def chat_with_file_stream(request: Request):
     
 @app.post("/generate_job_description")
 async def generate_job_description(payload: schemas.GenerateJobDescriptionRequest, db : Session = Depends(get_db)):
+    print("The chat id called for generate_job_description is " + str(payload.chat_id))
     db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
     if payload.edit_mode == True:
             db_chat.rubric = None

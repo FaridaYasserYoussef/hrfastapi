@@ -254,7 +254,7 @@ async def generate_job_description(payload: schemas.GenerateJobDescriptionReques
     db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
     if payload.edit_mode == True:
             db_chat.rubric = None
-            db.commit
+            db.commit()
     db_chat.jd_generation_prompt = payload.jd_generation_prompt
     db.commit()
     def generate_response():
@@ -323,7 +323,7 @@ async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session =
     db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
     if payload.edit_mode == True:
             db_chat.resumes = []
-            db.commit
+            db.commit()
     def generate_response():
         local_db = SessionLocal()
         try:

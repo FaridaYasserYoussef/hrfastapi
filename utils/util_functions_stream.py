@@ -204,6 +204,7 @@ def generate_rubric_based_on_jd(job_description):
                 - Output only the markdown table and nothing else.
                 - Make sure the markdown table is complete.
                 - Do not put a row for total 100 points in the table
+                - Always make sure that the Weight points in the rubric add up to 100 points not less and not more, exactly 100 points.
                 """
         },
          {

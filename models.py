@@ -6,7 +6,7 @@ from sqlalchemy.sql import func
 class Chat(Base):
     __tablename__ = "chats"
 
-    id = Column(Integer, primary_key= True, index = True, autoincrement=True)
+    id = Column(Integer, primary_key= True, index = True)
     title = Column(String, default= "New Chat")
     job_description = Column(String, index = True, nullable= True)
     jd_generation_prompt = Column(String, nullable= True)

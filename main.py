@@ -256,6 +256,11 @@ async def generate_job_description(payload: schemas.GenerateJobDescriptionReques
     if payload.edit_mode == True:
             db_chat.rubric = None
             db.commit()
+    if db_chat ==  None and payload.edit_mode == False:
+        db_chat = models.Chat(id =  payload.chat_id )
+        db.add(db_chat)
+        db.commit()
+        
     db_chat.jd_generation_prompt = payload.jd_generation_prompt
     db.commit()
     def generate_response():

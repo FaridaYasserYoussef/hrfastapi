@@ -19,7 +19,8 @@ from fastapi.responses import FileResponse
 from fastapi import BackgroundTasks
 import uuid
 from pdfitdown.pdfconversion import Converter
-
+from io import StringIO
+import pandas as pd
 models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
 UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
@@ -100,7 +101,7 @@ async def upload_resume_as_pdf(file: UploadFile = File(...), metadata: str = For
         print(str(save_path))
         db_resume = models.Resume(
                 title=file.filename,
-                file_path=save_path,
+                file_path=unique_filename,
                 chat_id=meta["chatId"]
         )
         next_id = db.execute(text("SELECT nextval('resumes_id_seq')")).scalar()
@@ -249,6 +250,33 @@ async def chat_with_file_stream(request: Request):
         answer = {"detail": "fail", "message": "Surpassed input token limit"}
         return {"answer": answer}
     
+
+
+@app.post("/chat_resume_stream")
+async def chat_with_file_stream(request: Request, db: Session = Depends(get_db)):
+    try:
+        data = await request.json()
+        print(data)
+        db_resume = db.query(models.Resume).filter(models.Resume.chat_id == data["chat_id"]).first()
+        resume_pdf_content = extract_text_from_pdf_stream("data/uploads/"+db_resume.file_path)
+        def generate_response():
+            stream = main_chat_function_resume_stream(data["query"], resume_pdf_content, db_resume.report_md)
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+        return StreamingResponse(
+            generate_response(),
+            media_type = "text/event-stream",
+            headers = {
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "Access-Control-Allow-Origin": "*"
+            }
+        )
+    except InputTokenSurapassedError:
+        answer = {"detail": "fail", "message": "Surpassed input token limit"}
+        return {"answer": answer}
+    
 @app.post("/generate_job_description")
 async def generate_job_description(payload: schemas.GenerateJobDescriptionRequest, db : Session = Depends(get_db)):
     print("The chat id called for generate_job_description is " + str(payload.chat_id))
@@ -324,6 +352,77 @@ async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends
     except Exception as e:
         return {"detail": "fail", "message": str(e)}
 
+# @app.post("/save_rubric")
+# async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends(get_db)):
+#     # try:
+#         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+#         df_received = pd.read_csv(StringIO(payload.rubric), sep="|", engine="python").dropna(axis=1, how="all")
+#         df_received.columns = df_received.columns.str.strip()
+#         print("columns", df_received.columns)
+#         df_received = df_received[~df_received.apply(lambda row: row.astype(str).str.strip().str.fullmatch("-+")).all(axis=1)]
+#         # total_points = db_chat.total_points_in_rubric
+#         print("Weight %",list(df_received["Weight %"]))
+#         # converted_weights_to_points = [(weight/100)*total_points for weight in list(df_received["Weight %"])]
+#         # print("converted_weights_to_points",converted_weights_to_points)
+#         rubric_before = db_chat.rubric
+#         df_current = pd.read_csv(StringIO(rubric_before), sep="|", engine="python").dropna(axis=1, how="all")
+#         df_current.columns = df_current.columns.str.strip()
+#         df_current = df_current[~df_current.apply(lambda row: row.astype(str).str.strip().str.fullmatch("-+")).all(axis=1)]
+#         df_current['Weight'] = converted_weights_to_points
+#         md_rubric = df_current.to_markdown(index=False)
+#         db_chat.rubric = md_rubric
+#         db_chat.resumes = []
+#         db.commit()
+#         return {"detail": "success"}
+#     # except Exception as e:
+#     #     return {"detail": "fail", "message": str(e)}
+    
+@app.post("/add_rubric")
+async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):
+    db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+    if payload.edit_mode == True:
+            db_chat.resumes = []
+            db.commit()
+    try:
+        job_description = db_chat.job_description
+        generated_rubric = generate_rubric_based_on_jd_no_stream(job_description)
+        # db_chat.rubric = generated_rubric
+        df = pd.read_csv(StringIO(generated_rubric), sep="|", engine="python").dropna(axis=1, how="all")
+        df.columns = df.columns.str.strip()
+        df.rename(columns={'Weight': "Weight %"}, inplace=True)
+        df = df[~df.apply(lambda row: row.astype(str).str.strip().str.fullmatch("-+")).all(axis=1)]
+        weights = [int(weight.strip()) for weight in df["Weight %"].tolist()]
+        weights_sum = sum(weights)
+        # # db_chat.total_points_in_rubric = weights_sum
+        # new_weights = [f"{(weight/weights_sum)*100:.2f}" for weight in weights]
+        percentages = [(weight / weights_sum) * 100 for weight in weights]
+        # Round to nearest integer
+        rounded = [round(p) for p in percentages]
+
+        # Fix rounding error
+        diff = 100 - sum(rounded)
+        if diff != 0:
+            # Add the difference to the largest weight (or first if you prefer)
+            max_idx = rounded.index(max(rounded))
+            rounded[max_idx] += diff
+
+        new_weights = [str(w) for w in rounded]
+        df["Weight %"] = new_weights
+        md_rubric = df.to_markdown(index=False)
+        print(md_rubric)
+        db_chat.rubric = md_rubric
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        return {"detail": "success", "rubric": md_rubric}
+    except Exception as e:
+        print(str(e))
+        return {"detail": "fail", "message": str(e)}
+    finally:
+        db.close()
+    
+
+    
+
 @app.post("/generate_rubric")
 async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):
     db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
@@ -379,10 +478,12 @@ async def get_resume_analysis_result(payload: schemas.GenerateResumeReportReques
             rubric = db_chat_local.rubric
             acceptance_threshold = db_chat_local.greater_than_accept
             rejection_threshold = db_chat_local.less_than_reject
-            borderline_start_threshold = db_chat_local.border_line_start
-            borderline_end_threshold = db_chat_local.border_line_end
-            extracted_resume_text =  extract_text_from_pdf_stream(payload.file_path)
-            stream = generate_resume_report(job_description, extracted_resume_text, acceptance_threshold, rejection_threshold, borderline_start_threshold, borderline_end_threshold, rubric)
+            borderline_threshold = db_chat_local.border_line
+            # borderline_end_threshold = db_chat_local.border_line_end
+            extracted_resume_text =  extract_text_from_pdf_stream("data/uploads/"+payload.file_path)
+            print(payload.file_path)
+            print(extracted_resume_text)
+            stream = generate_resume_report(job_description, extracted_resume_text, acceptance_threshold, rejection_threshold, borderline_threshold, rubric)
             generated_report = ""
             for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
@@ -458,6 +559,17 @@ async def edit_chat_border_line_start(payload: schemas.EditChatBorderLineStartRe
         if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.border_line_start = payload.border_line_start
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        db.commit()
+        db.refresh(db_chat)
+        return db_chat
+
+@app.post("/edit_chat_border_line", response_model= schemas.Chat)
+async def edit_chat_border_line(payload: schemas.EditChatBorderLineRequest, db : Session = Depends(get_db)):
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        if db_chat is None:
+            raise HTTPException(status_code=404, detail="Chat not found")
+        db_chat.border_line = payload.border_line
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
         db.commit()
         db.refresh(db_chat)

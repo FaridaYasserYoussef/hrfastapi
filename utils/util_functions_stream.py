@@ -80,6 +80,20 @@ def send_llm_query_stream(content):
     )
     return stream
 
+def send_llm_query(content):
+    client = OpenAI()
+    response  = client.responses.create(
+        model= "gpt-4.1",
+        input= [
+            {
+          "role": "user",
+          "content": content
+        }
+        ]
+    )
+    print(response)
+    return response.output[0].content[0].text
+
 def get_upload_dir_stream():
     # Get the project root directory (parent of utils)
     project_root = Path(__file__).parent.parent
@@ -149,6 +163,63 @@ def serialize_context(context_path, query, is_first):
     return context
 
 
+def main_chat_function_resume_stream(query, resume_text, ai_report):
+    try:        
+        stream = get_resume_qa_stream(query, resume_text, ai_report)
+        return stream
+    except InputTokenSurapassedError:
+        raise InputTokenSurapassedError("Surpassed input token limit")
+    
+
+def get_resume_qa_stream(query, resume_text, ai_report):
+    SYS_QA = f"""
+        You are an AI HR assistant helping a recruiter analyze a candidate.
+
+        You are given:
+        1. The AI-generated evaluation report of the candidate (created using the scoring rubric and job description).
+        2. The candidate's original resume text.
+
+        Your task:
+        - Answer any user question about the candidate based ONLY on the provided report and resume text.
+        - If the answer is present in the report, prefer using the report (since it's already evaluated).
+        - If the report lacks enough detail, refer to the resume text directly.
+        - If something is not found in either, say clearly: "That information is not mentioned in the resume or the report."
+        - Do NOT invent or assume missing information.
+        - Be concise, clear, and professional.
+
+        Here are the documents:
+
+        --- 
+        **AI-Generated Evaluation Report**
+        {ai_report}
+
+        ---
+        **Candidate Resume (Plain Text)**
+        {resume_text}
+
+         ---
+        **User Question**
+        {query}
+        """
+    
+    tokens = count_tokens_stream(SYS_QA)
+    if tokens > 32768:
+        raise InputTokenSurapassedError("Surpassed input token limit")
+    
+
+    content = [
+        {
+        "type": "text",
+        "text": SYS_QA
+        },
+         
+        ]
+
+    stream = send_llm_query_stream(content)
+    return stream
+
+
+
 def main_chat_function_stream(input_dict):
     try:
         # uploaded_image_endpoint = ""
@@ -215,8 +286,40 @@ def generate_rubric_based_on_jd(job_description):
     stream = send_llm_query_stream(content)
     return stream
 
+def generate_rubric_based_on_jd_no_stream(job_description):
+    content = [
+        {
+        "type": "input_text",
+        "text": """
+                You are an expert HR evaluator. I will provide a job description, and your task is to create 
+                a candidate evaluation scoring rubric in Markdown table format.
 
-def generate_resume_report(job_description, resume_text, acceptance_threshold, rejection_threshold, borderline_start_threshold, borderline_end_threshold, scoring_rubric):
+                The rubric should have four columns:
+                1. Area to score : The key skill, competency, or qualification area relevant to the role.
+                2. Weight : The maximum points that can be awarded for this area.
+                3. What “full marks” looks like : A concise description of what an ideal candidate demonstrates for full points.
+                4. Partial credit guidance : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+
+                Guidelines:
+                - The table should be well-structured Markdown, ready to paste into a document.
+                - Assign weights that sum up to 100 points.
+                - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
+                - Make the “What full marks looks like” and “Partial-credit guidance” concrete and measurable where possible.
+                - Output only the markdown table and nothing else.
+                - Make sure the markdown table is complete.
+                - Do not put a row for total 100 points in the table
+                - Always make sure that the Weight points in the rubric add up to 100 points not less and not more, exactly 100 points.
+                """
+        },
+         {
+        "type": "input_text",
+        "text": "Job Description \n " + job_description
+        }
+        ]
+    resp = send_llm_query(content)
+    return resp
+
+def generate_resume_report(job_description, resume_text, acceptance_threshold, rejection_threshold, borderline_threshold, scoring_rubric):
     metra_Group_Depts = [
     "Sales",
     "Marketing",
@@ -256,11 +359,11 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
             Interpretation bands
             • ≥ {acceptance_threshold} pts → Accept (invite to final interview)
 
-            • {borderline_start_threshold} – {borderline_end_threshold} pts → Borderline (hold for second look / consider related sales roles)
+            • = {borderline_threshold} pts → Borderline (hold for second look / consider related sales roles)
 
-            • < {rejection_threshold} pts → Reject — but still note any alternative-fit departments.based on the metra group company Departments given by {metra_Group_Depts}
+            • < {rejection_threshold} pts → Reject — but still note any alternative-fit departments.based on the other company Departments given by {metra_Group_Depts}
 
-           Output in an organized markdown format inclusing the following points. do not enclose the markdown with ```markdown ``` just plain markdown
+           Output in an organized markdown format including the following points. do not enclose the markdown with ```markdown ``` just plain markdown
            
             
             "Name" : "Candidate Name",

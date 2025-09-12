@@ -23,8 +23,7 @@ class ChatBase(BaseModel):
     jd_generation_prompt: Optional[str] = None
     rubric: Optional[str] = None
     greater_than_accept: int
-    border_line_start: int
-    border_line_end: int
+    border_line: int
     less_than_reject: int
     date_created: datetime
 
@@ -52,6 +51,11 @@ class EditChatBorderLineEndRequest(BaseModel):
 class EditChatBorderLineStartRequest(BaseModel):
     chat_id: int
     border_line_start: int
+
+
+class EditChatBorderLineRequest(BaseModel):
+    chat_id: int
+    border_line: int
 
 class EditChatLessThanRejectRequest(BaseModel):
     chat_id: int

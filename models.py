@@ -8,7 +8,7 @@ class Chat(Base):
 
     id = Column(Integer, primary_key= True, index = True)
     title = Column(String, default= "New Chat")
-    job_description = Column(String, index = True, nullable= True)
+    job_description = Column(String, nullable= True)
     jd_generation_prompt = Column(String, nullable= True)
     rubric = Column(String, index = True, nullable= True)
     # total_points_in_rubric = Column(Integer, index = True, nullable= True)

@@ -616,6 +616,7 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
         if payload.edit_mode == True:
             db_chat.rubric = None
+            db_chat.resumes = []
             db.commit()
         if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")

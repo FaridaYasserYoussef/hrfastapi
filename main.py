@@ -652,3 +652,34 @@ async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfRequest):
 #         db.commit()
 #     except:
 #         pass
+
+
+
+@app.post("/chat_resume_stream_v2")
+async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_db)):
+    try:
+        data = await request.json()
+        print(data)
+        db_resume = db.query(models.Resume).filter(models.Resume.chat_id == data["chat_id"]).first()
+        resume_pdf_content = extract_text_from_pdf_stream("data/uploads/"+db_resume.file_path)
+        def generate_response():
+            # stream = main_chat_function_resume_stream(data["query"], resume_pdf_content, db_resume.report_md)
+            metadata = get_chat_with_resume_metadata(data["query"], resume_pdf_content, db_resume.report_md, data["history"], data["summary"])
+            stream =  main_chat_function_resume_stream_v2(data["query"], resume_pdf_content, db_resume.report_md, data["history"], data["summary"], metadata["follow_up"], metadata["new_summary"])
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    yield f"event: message\ndata: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
+            meta = {"did_summarize": metadata["did_summarize"], "summary":  metadata["new_summary"]}
+            yield f"event: metadata\ndata: {json.dumps(meta, ensure_ascii=False, separators=(',', ':'))}\n\n"
+        return StreamingResponse(
+            generate_response(),
+            media_type = "text/event-stream",
+            headers = {
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "Access-Control-Allow-Origin": "*"
+            }
+        )
+    except InputTokenSurapassedError:
+        answer = {"detail": "fail", "message": "Surpassed input token limit"}
+        return {"answer": answer}

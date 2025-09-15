@@ -83,6 +83,7 @@ def send_llm_query_stream(content):
 def send_llm_query(content):
     client = OpenAI()
     response  = client.responses.create(
+        
         model= "gpt-4.1",
         input= [
             {
@@ -402,3 +403,205 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
         ]
     stream = send_llm_query_stream(content)
     return stream
+
+def is_a_follow_up_question(query):
+    prompt = f""" You are a classifier. Decide if the user's new question depends on the prior conversation or not.
+
+                Your response must be valid JSON that can be directly parsed into a Python dictionary using json.loads().
+
+                Return exactly one of the following:
+                {"is_follow_up": true}
+                or
+                {"is_follow_up": false}
+
+                Do not include any explanation, text, or formatting other than the JSON object.
+                """
+    content = [
+        {
+             "type": "input_text",
+             "text":  prompt
+        },
+
+        {
+            "type": "input_text",
+            "text": f"""User Question: {query}"""
+        }
+    ]
+    resp = send_llm_query(content)
+    resp_dict = json.loads(resp)
+    return resp_dict["is_follow_up"]
+    
+
+
+def summarize_messages_and_combine_with_old_summary(old_summary, messages):
+    content = []
+
+    if old_summary == "":
+        content = [
+            {
+            "type" : "input_text",
+            "text": """You are a summarizer. Summarize the following chat messages into 3–6 concise bullet points capturing only the key facts, decisions, and useful context.
+                    Do not include greetings or small talk. Be brief and factual.
+                    Return only the bullet points as plain text (no JSON).
+                    """
+        },
+
+
+        {
+            "type": "input_text",
+            "text": f"""Messages: {messages}"""
+        }
+        
+        ]
+    else:
+        content = [
+            {
+                "type": "input_text",
+                "text" : """You are a summarizer. You are given an existing summary of past conversation and a list of 10 new messages. 
+                            Update the summary by combining both into 3–6 concise bullet points capturing the key facts, decisions, and useful context. 
+
+                            Do not include greetings or small talk. Be brief and factual.
+                            Return only the bullet points as plain text (no JSON).
+                            """
+            },
+            {
+                "type": "input_text",
+                "text": f"""Existing summary:
+                            {old_summary}
+
+                            New messages:
+                            {messages}
+                        """
+            }
+        ]
+    resp = send_llm_query(content)
+    return resp
+
+
+def construct_full_resume_chat_query(resume_text,ai_report, old_summary, last_messages, query):
+    # full_query = ""
+    # count_tokens_stream = count_tokens_stream(full_query)
+    SYS_QA = ""
+    if old_summary == "":
+        SYS_QA = f"""
+        You are an AI HR assistant helping a recruiter analyze a candidate.
+
+        You are given:
+        1. The AI-generated evaluation report of the candidate (created using the scoring rubric and job description).
+        2. The candidate's original resume text.
+        3. The most recent conversation messages between the recruiter and the assistant.
+
+        Your task:
+        - Answer any user question about the candidate based ONLY on the provided report, resume text, and conversation messages.
+        - If the answer is present in the report, prefer using the report (since it's already evaluated).
+        - If the report lacks enough detail, refer to the resume text directly.
+        - Use the conversation messages only for conversational continuity and context.
+        - If something is not found in either the report or the resume, say clearly: "That information is not mentioned in the resume or the report."
+        - Do NOT invent or assume missing information.
+        - Be concise, clear, and professional.
+
+        Here are the documents:
+
+        ---
+        **AI-Generated Evaluation Report**
+        {ai_report}
+
+        ---
+        **Candidate Resume (Plain Text)**
+        {resume_text}
+
+        ---
+        **Conversation Messages**
+        {last_messages}
+
+        ---
+        **User Question**
+        {query}
+        """
+    else:
+        SYS_QA = f"""
+        You are an AI HR assistant helping a recruiter analyze a candidate.
+
+        You are given:
+        1. The AI-generated evaluation report of the candidate (created using the scoring rubric and job description).
+        2. The candidate's original resume text.
+        3. A running summary of earlier conversation messages.
+        4. The most recent conversation messages between the recruiter and the assistant.
+
+        Your task:
+        - Answer any user question about the candidate based ONLY on the provided report, resume text, summary, and conversation messages.
+        - If the answer is present in the report, prefer using the report (since it's already evaluated).
+        - If the report lacks enough detail, refer to the resume text directly.
+        - Use the running summary and conversation messages only for conversational continuity and context.
+        - If something is not found in either the report or the resume, say clearly: "That information is not mentioned in the resume or the report."
+        - Do NOT invent or assume missing information.
+        - Be concise, clear, and professional.
+
+        Here are the documents:
+
+        ---
+        **AI-Generated Evaluation Report**
+        {ai_report}
+
+        ---
+        **Candidate Resume (Plain Text)**
+        {resume_text}
+
+        ---
+        **Summary of Previous Messages**
+        {old_summary}
+
+        ---
+        **Recent Conversation Messages**
+        {last_messages}
+
+        ---
+        **User Question**
+        {query}
+        """
+    return SYS_QA
+
+
+
+
+def main_chat_function_resume_stream_v2(query, resume_text, ai_report, messages, old_summary, is_follow_up_true, new_summary):
+
+    try:
+        new_summary =  None
+        if is_follow_up_true: 
+            summary_chosen = new_summary if new_summary != "" else old_summary
+            full_context_with_query = construct_full_resume_chat_query(resume_text,ai_report, summary_chosen, messages, query)
+            tokens = count_tokens_stream(full_context_with_query)
+            if tokens > 32768:
+                raise InputTokenSurapassedError("Surpassed input token limit")
+            content = [
+                {
+                "type": "text",
+                "text": full_context_with_query
+                },
+                
+                ]
+
+            stream = send_llm_query_stream(content)
+            return stream
+
+        else:
+            stream = get_resume_qa_stream(query, resume_text, ai_report)
+            return stream
+    except InputTokenSurapassedError:
+        raise InputTokenSurapassedError("Surpassed input token limit")
+    
+
+def get_chat_with_resume_metadata(query, resume_text, ai_report, messages, old_summary):
+    if is_a_follow_up_question(query):
+        full_context =  construct_full_resume_chat_query(resume_text,ai_report, old_summary, messages, query)
+        if count_tokens_stream(full_context) > 20000 or len(messages) >= 10:
+            new_summary = summarize_messages_and_combine_with_old_summary(old_summary, messages)
+            return {"did_summarize": True, "new_summary": new_summary, "follow_up": True}
+
+        else:
+            return {"did_summarize": False, "new_summary": "",  "follow_up": True}
+
+    else:
+        return {"did_summarize": False, "new_summary": "",  "follow_up": False}
+    

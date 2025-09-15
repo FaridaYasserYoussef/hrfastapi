@@ -405,7 +405,7 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
     return stream
 
 def is_a_follow_up_question(query):
-    prompt = f""" You are a classifier. Decide if the user's new question depends on the prior conversation or not.
+    prompt = """ You are a classifier. Decide if the user's new question depends on the prior conversation or not.
 
                 Your response must be valid JSON that can be directly parsed into a Python dictionary using json.loads().
 

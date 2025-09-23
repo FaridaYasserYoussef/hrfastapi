@@ -83,7 +83,7 @@ def construct_llm_query(context, query, isFirst):
 def send_llm_query(content):
     client = OpenAI()
     response  = client.responses.create(
-        model= "gpt-4.1",
+        model= "gpt-4.1-mini",
         input= [
             {
           "role": "user",

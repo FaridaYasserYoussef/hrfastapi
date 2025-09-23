@@ -69,7 +69,7 @@ def construct_llm_query_stream(context, query, isFirst):
 def send_llm_query_stream(content):
     client = OpenAI()
     stream  = client.chat.completions.create(
-        model= "gpt-4.1",
+        model= "gpt-4.1-mini",
         messages= [
             {
           "role": "user",
@@ -84,7 +84,7 @@ def send_llm_query(content):
     client = OpenAI()
     response  = client.responses.create(
         
-        model= "gpt-4.1",
+        model= "gpt-4.1-mini",
         input= [
             {
           "role": "user",
@@ -291,25 +291,47 @@ def generate_rubric_based_on_jd_no_stream(job_description):
     content = [
         {
         "type": "input_text",
+        # "text": """
+        #         You are an expert HR evaluator. I will provide a job description, and your task is to create 
+        #         a candidate evaluation scoring rubric in Markdown table format.
+
+        #         The rubric should have four columns:
+        #         1. Area to score : The key skill, competency, or qualification area relevant to the role.
+        #         2. Weight : The maximum points that can be awarded for this area.
+        #         3. What “full marks” looks like : A concise description of what an ideal candidate demonstrates for full points.
+        #         4. Partial credit guidance : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+
+        #         Guidelines:
+        #         - The table should be well-structured Markdown, ready to paste into a document.
+        #         - Assign weights that sum up to 100 points.
+        #         - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
+        #         - Make the “What full marks looks like” and “Partial-credit guidance” concrete and measurable where possible.
+        #         - Output only the markdown table and nothing else.
+        #         - Make sure the markdown table is complete.
+        #         - Do not put a row for total 100 points in the table
+        #         - Always make sure that the Weight points in the rubric add up to 100 points not less and not more, exactly 100 points.
+        #         """
+
         "text": """
                 You are an expert HR evaluator. I will provide a job description, and your task is to create 
-                a candidate evaluation scoring rubric in Markdown table format.
+                a candidate evaluation scoring rubric in JSON format.
 
-                The rubric should have four columns:
-                1. Area to score : The key skill, competency, or qualification area relevant to the role.
-                2. Weight : The maximum points that can be awarded for this area.
-                3. What “full marks” looks like : A concise description of what an ideal candidate demonstrates for full points.
-                4. Partial credit guidance : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+                The JSON should be an array of objects, where each object represents one scoring area with the following keys:
+                1. "area_to_score": The key skill, competency, or qualification area relevant to the role.
+                2. "weight": The maximum points that can be awarded for this area.
+                3. "full_marks": A concise description of what an ideal candidate demonstrates for full points.
+                4. "partial_credit_guidance": Clear guidance on how to assign partial points if the candidate meets the requirement partially.
 
                 Guidelines:
-                - The table should be well-structured Markdown, ready to paste into a document.
-                - Assign weights that sum up to 100 points.
+                - The JSON must be valid and properly formatted.
+                - Assign weights that sum up to exactly 100 points.
                 - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
-                - Make the “What full marks looks like” and “Partial-credit guidance” concrete and measurable where possible.
-                - Output only the markdown table and nothing else.
-                - Make sure the markdown table is complete.
-                - Do not put a row for total 100 points in the table
-                - Always make sure that the Weight points in the rubric add up to 100 points not less and not more, exactly 100 points.
+                - Make the “full_marks” and “partial_credit_guidance” concrete and measurable where possible.
+                - Output only the JSON object and nothing else.
+                - Do not include an additional row/object for "total 100 points."
+                - Always make sure that the weight points in the rubric add up to exactly 100 points, not less and not more.
+
+
                 """
         },
          {
@@ -343,6 +365,12 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
     "Training & Development",
     "Public Relations"
     ]
+
+    # "scores": {{ "experience": …, "kpis": …, … }},
+    #         "total": …,
+    #         "decision": "Accept|Borderline|Reject",
+    #         "reasoning": "...",
+    #         "alt_fit_suggestions": ["Dept A", "Dept B"]  // empty if Accept
     SYS_HR=f"""
             You are an HR talent-screener. First read the job description (JD) and the scoring rubric provided. Then read a candidate CV (plain text).
 
@@ -371,11 +399,6 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
             "Age":extracted from CV,
             "Current Position": "Current Job Title",
             "Current Company": "Current Employer",
-            "scores": {{ "experience": …, "kpis": …, … }},
-            "total": …,
-            "decision": "Accept|Borderline|Reject",
-            "reasoning": "...",
-            "alt_fit_suggestions": ["Dept A", "Dept B"]  // empty if Accept
              The structure is as follows:
              - give the "Evidence Extraction Per Criterion" as a table in (A header befor it with "Evidence Extraction Per Criterion" )
              with the following columns : [Area	Evidence,	Quotations (w/ line or context), 	Score (Partial/Full)]

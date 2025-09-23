@@ -387,11 +387,13 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
         job_description = db_chat.job_description
         generated_rubric = generate_rubric_based_on_jd_no_stream(job_description)
         # db_chat.rubric = generated_rubric
-        df = pd.read_csv(StringIO(generated_rubric), sep="|", engine="python").dropna(axis=1, how="all")
+        data = json.loads(generated_rubric)
+        # df = pd.read_csv(StringIO(generated_rubric), sep="|", engine="python").dropna(axis=1, how="all")
+        df = pd.DataFrame(data)
         df.columns = df.columns.str.strip()
-        df.rename(columns={'Weight': "Weight %"}, inplace=True)
+        # df.rename(columns={'Weight': "Weight %"}, inplace=True)
         df = df[~df.apply(lambda row: row.astype(str).str.strip().str.fullmatch("-+")).all(axis=1)]
-        weights = [int(weight.strip()) for weight in df["Weight %"].tolist()]
+        weights = [int(weight.strip()) for weight in df["Weight"].tolist()]
         weights_sum = sum(weights)
         # # db_chat.total_points_in_rubric = weights_sum
         # new_weights = [f"{(weight/weights_sum)*100:.2f}" for weight in weights]
@@ -407,7 +409,7 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
             rounded[max_idx] += diff
 
         new_weights = [str(w) for w in rounded]
-        df["Weight %"] = new_weights
+        df["Weight"] = new_weights
         md_rubric = df.to_markdown(index=False)
         print(md_rubric)
         db_chat.rubric = md_rubric
@@ -661,7 +663,7 @@ async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_d
         data = await request.json()
         print(data)
         db_resume = db.query(models.Resume).filter(models.Resume.chat_id == data["chat_id"]).first()
-        resume_pdf_content = extract_text_from_pdf_stream("data/uploads/"+db_resume.file_path)
+        resume_pdf_content = extract_text_from_pdf_stream("code/data/uploads/"+db_resume.file_path)
         def generate_response():
             # stream = main_chat_function_resume_stream(data["query"], resume_pdf_content, db_resume.report_md)
             metadata = get_chat_with_resume_metadata(data["query"], resume_pdf_content, db_resume.report_md, data["history"], data["summary"])

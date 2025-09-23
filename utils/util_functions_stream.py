@@ -92,7 +92,7 @@ def send_llm_query(content):
         }
         ]
     )
-    print(response)
+    # print(response.output[0].content[0].text)
     return response.output[0].content[0].text
 
 def get_upload_dir_stream():
@@ -263,10 +263,10 @@ def generate_rubric_based_on_jd(job_description):
                 a candidate evaluation scoring rubric in Markdown table format.
 
                 The rubric should have four columns:
-                1. Area to score : The key skill, competency, or qualification area relevant to the role.
-                2. Weight : The maximum points that can be awarded for this area.
-                3. What “full marks” looks like : A concise description of what an ideal candidate demonstrates for full points.
-                4. Partial credit guidance : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+                1. "Area to score" : The key skill, competency, or qualification area relevant to the role.
+                2. "Weight" : The maximum points that can be awarded for this area.
+                3. "What “full marks” looks like" : A concise description of what an ideal candidate demonstrates for full points.
+                4. "Partial credit guidance" : Clear guidance on how to assign partial points if the candidate meets the requirement partially.
 
                 Guidelines:
                 - The table should be well-structured Markdown, ready to paste into a document.
@@ -317,19 +317,21 @@ def generate_rubric_based_on_jd_no_stream(job_description):
                 a candidate evaluation scoring rubric in JSON format.
 
                 The JSON should be an array of objects, where each object represents one scoring area with the following keys:
-                1. "area_to_score": The key skill, competency, or qualification area relevant to the role.
-                2. "weight": The maximum points that can be awarded for this area.
-                3. "full_marks": A concise description of what an ideal candidate demonstrates for full points.
-                4. "partial_credit_guidance": Clear guidance on how to assign partial points if the candidate meets the requirement partially.
+                1. "Area to score": The key skill, competency, or qualification area relevant to the role.
+                2. "Weight": The maximum points that can be awarded for this area.
+                3. "What a 'full mark' looks like": A concise description of what an ideal candidate demonstrates for full points.
+                4. "Partial Credit Guidance": Clear guidance on how to assign partial points if the candidate meets the requirement partially.
 
                 Guidelines:
                 - The JSON must be valid and properly formatted.
                 - Assign weights that sum up to exactly 100 points.
                 - Include a mix of technical/experience areas, soft skills, and fit/communication criteria, tailored to the job description.
-                - Make the “full_marks” and “partial_credit_guidance” concrete and measurable where possible.
+                - Make the "What a 'full mark' looks like" and "Partial Credit Guidance" concrete and measurable where possible.
                 - Output only the JSON object and nothing else.
                 - Do not include an additional row/object for "total 100 points."
                 - Always make sure that the weight points in the rubric add up to exactly 100 points, not less and not more.
+                - do not include anything but the json no ```json``` around it just a string that could be converted to json without causing errors
+                - do not change the names of the columns I provided in quotes
 
 
                 """

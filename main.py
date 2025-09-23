@@ -388,12 +388,13 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
         generated_rubric = generate_rubric_based_on_jd_no_stream(job_description)
         # db_chat.rubric = generated_rubric
         data = json.loads(generated_rubric)
+        print(data)
         # df = pd.read_csv(StringIO(generated_rubric), sep="|", engine="python").dropna(axis=1, how="all")
         df = pd.DataFrame(data)
         df.columns = df.columns.str.strip()
         # df.rename(columns={'Weight': "Weight %"}, inplace=True)
         df = df[~df.apply(lambda row: row.astype(str).str.strip().str.fullmatch("-+")).all(axis=1)]
-        weights = [int(weight.strip()) for weight in df["Weight"].tolist()]
+        weights = [int(str(weight).strip()) for weight in df["Weight"].tolist()]
         weights_sum = sum(weights)
         # # db_chat.total_points_in_rubric = weights_sum
         # new_weights = [f"{(weight/weights_sum)*100:.2f}" for weight in weights]
@@ -413,6 +414,7 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
         md_rubric = df.to_markdown(index=False)
         print(md_rubric)
         db_chat.rubric = md_rubric
+        print("md rubric is ", md_rubric)
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
         db.commit()
         return {"detail": "success", "rubric": md_rubric}
@@ -616,9 +618,14 @@ async def create_chat(chat: schemas.ChatCreate, db: Session = Depends(get_db)):
 @app.post("/edit_chat_job_description", response_model= schemas.Chat)
 async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, db : Session = Depends(get_db)):
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        
         if payload.edit_mode == True:
             db_chat.rubric = None
             db_chat.resumes = []
+            db.commit()
+        if db_chat ==  None and payload.edit_mode == False:
+            db_chat = models.Chat(id =  payload.chat_id )
+            db.add(db_chat)
             db.commit()
         if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")

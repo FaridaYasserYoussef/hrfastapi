@@ -99,6 +99,7 @@ class GenerateResumeReportRequest(BaseModel):
     title : str
     file_path : str
     resume_id : int
+    edit_mode: bool
 
 class ConvertMdToPdfRequest(BaseModel):
     markdown: str

@@ -99,13 +99,19 @@ async def upload_resume_as_pdf(file: UploadFile = File(...), metadata: str = For
         with open(save_path, "wb") as buffer:
             shutil.copyfileobj(file.file, buffer)
         print(str(save_path))
-        db_resume = models.Resume(
-                title=file.filename,
-                file_path=unique_filename,
-                chat_id=meta["chatId"]
-        )
-        next_id = db.execute(text("SELECT nextval('resumes_id_seq')")).scalar()
-        db_resume.id = next_id
+        db_resume = None
+        if meta["edit_mode"] == True:
+            db_resume = db.query(models.Resume).filter(models.Resume.id == meta["db_id"]).first()
+            db_resume.title = file.filename
+            db_resume.file_path = unique_filename
+        else:
+            db_resume = models.Resume(
+                    title=file.filename,
+                    file_path=unique_filename,
+                    chat_id=meta["chatId"]
+            )
+            next_id = db.execute(text("SELECT nextval('resumes_id_seq')")).scalar()
+            db_resume.id = next_id
         # db.add(db_resume)
         # db.commit()
         # db.refresh(db_resume)
@@ -464,18 +470,30 @@ async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session =
 
 @app.post("/get_resume_analysis_result")
 async def get_resume_analysis_result(payload: schemas.GenerateResumeReportRequest, db: Session = Depends(get_db)):
-   
     def generate_response():
+        old_resume = None
         local_db = SessionLocal()
+        old_resume_file_to_delete = None
         try:
-            db_resume = models.Resume(
-                id = payload.resume_id,
-                title= payload.title,
-                file_path= payload.file_path,
-                chat_id= payload.chat_id
-             )
-            db.add(db_resume)
-            db.commit()
+            db_resume = None
+            if payload.edit_mode == True:
+                old_resume = local_db.query(models.Resume).filter(models.Resume.id == payload.resume_id).first()
+                print("old resume file path",old_resume.file_path)
+                old_resume_file_to_delete = os.path.join("data", "uploads", old_resume.file_path)
+                db_resume = local_db.query(models.Resume).filter(models.Resume.id == payload.resume_id).first()
+                db_resume.title  =  payload.title
+                db_resume.file_path = payload.file_path
+                print("new resume file path ", payload.file_path)
+                db.commit()
+            else:
+                db_resume = models.Resume(
+                    id = payload.resume_id,
+                    title= payload.title,
+                    file_path= payload.file_path,
+                    chat_id= payload.chat_id
+                )
+                db.add(db_resume)
+                db.commit()
             db_resume_local = local_db.query(models.Resume).filter(models.Resume.id == payload.resume_id).first()
             db_chat_local = local_db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
             job_description = db_chat_local.job_description
@@ -497,6 +515,9 @@ async def get_resume_analysis_result(payload: schemas.GenerateResumeReportReques
                     yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
             db_resume_local.report_md = generated_report
             local_db.commit()
+            if old_resume_file_to_delete and os.path.exists(old_resume_file_to_delete):
+                    os.remove(old_resume_file_to_delete)
+
         finally:
             local_db.close()
 

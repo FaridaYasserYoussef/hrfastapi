@@ -20,10 +20,14 @@ from fastapi import BackgroundTasks
 import uuid
 from pdfitdown.pdfconversion import Converter
 from io import StringIO
+import json
+import asyncio
+import time
 import pandas as pd
 models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
 UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
+BATCH_DIR = Path(__file__).resolve().parents[0] / "data/batches"
 
 app.mount("/uploads", StaticFiles(directory= "data/uploads"))
 
@@ -115,11 +119,122 @@ async def upload_resume_as_pdf(file: UploadFile = File(...), metadata: str = For
         # db.add(db_resume)
         # db.commit()
         # db.refresh(db_resume)
-        return {"detai": "success", "resume":db_resume}
+        return {"detail": "success", "resume":db_resume}
         # return {"detail": "success", "file_path": str(save_path)}
     except Exception as e:
         print(str(e))
         return {"detail": "fail", "message": str(e)}
+    
+
+@app.post("/batch_upload")
+def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None), db: Session = Depends(get_db)):
+    try:
+        meta = {}
+        if metadata:
+            meta = json.loads(metadata)
+        allowed_extensions = {"pdf"}
+        file_names = []
+        save_paths = []
+        for file in files:
+            original_extension = Path(file.filename).suffix.lower().lstrip(".")
+            if original_extension not in allowed_extensions:
+                return {"message": "error: file type is not allowed"}
+            unique_filename = f"{uuid.uuid4()}.{original_extension}"
+            file_names.append(unique_filename)
+        
+        if len(files) == len(file_names):
+            db_batch = models.Batch(
+                chat_id = meta["chat_id"],
+                number_of_items = len(files)
+                
+            )
+            tasks = []
+            next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
+            db_batch.id = next_id
+            db_chat = db.query(models.Chat).filter(models.Chat.id == meta["chat_id"]).first()
+            # models.Chat.rubric
+            scoring_rubric =  db_chat.rubric
+            job_description = db_chat.job_description
+            acceptance_threshold = db_chat.greater_than_accept
+            borderline_threshold = db_chat.border_line
+            rejection_threshold = db_chat.less_than_reject
+            os.mkdir(BATCH_DIR+"/batch_"+str(db_batch.id))
+            for i in range(len(files)):
+                save_path = str(BATCH_DIR) + "/" + "batch_"+str(db_batch.id) + "/" + file_names[i]
+                print(save_path)
+                with open(save_path, "wb") as buffer:
+                    shutil.copyfileobj(files[i].file, buffer)
+                if os.path.exists(save_path):
+                    save_paths.append(save_path)
+                    resume_text = extract_text_from_pdf_stream("data/batches/"+ "batch_"+str(db_batch.id) + "/" + file_names[i])
+                    task = {
+                        "custom_id": f"task-{i}",
+                        "method": "POST",
+                        "url": "/v1/chat/completions",
+                        "body": {
+                            # This is what you would have in your Chat Completions API call
+                            "model": "gpt-4.1-mini",
+                            "temperature": 0.0,
+                            "max_tokens":3500,
+                            "response_format": { 
+                                "type": "json_object"
+                            },
+                            "messages": [
+                                {
+                                    "role": "system",
+                                    "content": construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text)
+                                },
+                                {
+                                    "role": "user",
+                                    "content": text
+                                }
+                            ],
+                        }
+                    }
+                    tasks.append(task)
+            file_name=str(BATCH_DIR) + "/" + "batch_"+str(db_batch.id) + "/" + "batch_"+str(db_batch.id)+ ".jsonl"
+
+            print("Batch input file : ",file_name)
+
+            with open(file_name, 'w') as file:
+                for obj in tasks:
+                    file.write(json.dumps(obj) + '\n')
+            client = OpenAI()
+            batch_file = client.files.create(
+                            file=open(file_name, "rb"),
+                            purpose="batch"
+                            )
+            print("batch file:",batch_file)
+            batch_job = client.batches.create(
+                        input_file_id=batch_file.id,
+                        endpoint="/v1/chat/completions",
+                        completion_window="24h"
+                        )
+            return {"detail": "success", "batch_job_id": batch_job.id}
+
+        else:
+            raise Exception("missing files")
+
+        
+
+    except Exception as e:
+        print(str(e))
+        return {"detail": "fail", "message": str(e)}
+
+
+@app.post("/get_jobs_status")
+def get_jobs_status(payload: schemas.GetJobsStatusRequest, db: Session = Depends(get_db)):
+    try:
+        all_job_states = []
+        # batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+        for job_id in payload.job_ids:
+            print(job_id)
+            job_db = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+            all_job_states.append({"status": job_db.state_message, "percentage": job_db.percentage})
+        return {"detail": "success", "job_states": all_job_states}
+    except Exception as e:
+        return {"detail": "fail", "message": str(e)}
+
 
 @app.post("/cancel_pdf_resume_upload")
 async def cancel_pdf_resume_upload(request: Request, db: Session = Depends(get_db)):
@@ -358,6 +473,11 @@ async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends
     except Exception as e:
         return {"detail": "fail", "message": str(e)}
 
+
+@app.post("/get_batch_status")
+async def get_batch_status(payload: schemas.GetBatchStatusRequest):
+    return get_batch_status(payload.batch_job_id)
+
 # @app.post("/save_rubric")
 # async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends(get_db)):
 #     # try:
@@ -517,6 +637,7 @@ async def get_resume_analysis_result(payload: schemas.GenerateResumeReportReques
             local_db.commit()
             if old_resume_file_to_delete and os.path.exists(old_resume_file_to_delete):
                     os.remove(old_resume_file_to_delete)
+                    
 
         finally:
             local_db.close()
@@ -713,3 +834,72 @@ async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_d
     except InputTokenSurapassedError:
         answer = {"detail": "fail", "message": "Surpassed input token limit"}
         return {"answer": answer}
+    
+
+
+@app.post("/trigger_async_postprocessing")
+async def trigger_async_postprocessing(payload: schemas.TriggerPostProcessingRequest, db: Session = Depends(get_db)):
+    try:
+        job_ids = []
+        client = OpenAI()
+        batch_job = client.batches.retrieve(payload.batch_job_id)
+        result_file_id = batch_job.output_file_id
+        result = client.files.content(result_file_id).content
+        batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+        result_file_name = BATCH_DIR + "/batch_" + str(batch_db.id) + "output_file"
+        print(result_file_name)
+        with open(result_file_name, 'wb') as file:
+            file.write(result)
+        results = []
+        with open(result_file_name, 'r') as file:
+            for line in file:
+                json_object = json.loads(line.strip())
+                results.append(json_object)
+
+        for res in results:
+            if "error" in res:
+                continue
+            content = result["response"]["body"]["choices"][0]["message"]["content"]
+            db_batch_item = models.BatchItem(
+                batch_id = batch_db.id,
+                md_report = content
+            )
+            db_job = models.Job(
+                batch_item_id = db_batch_item.id
+            )
+            asyncio.create_task(post_processing_async_process(db_job.id, db_batch_item.id))
+            job_ids.append(db_job.id)
+        return {"detail": "success", "job_ids_list": job_ids}
+    except Exception as e:
+        return {"detail": "fail", "message": str(e)}
+    
+
+async def post_processing_async_process(job_id, batch_item_id, db: Session = Depends(get_db)):
+    db_job = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+    db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+    try:
+        db_job.state_message = "Started Parsing"
+        db_job.percentage = 10
+        parsed_dict = parse_resume_report(db_batch_item.md_report)
+        db_job.state_message = "Done Parsing"
+        db_job.percentage = 40
+        time.sleep(5)
+        db_job.state_message = "Saving"
+        db_job.percentage = 50
+        db_batch_item.candidate_name = parsed_dict["name"]
+        db_batch_item.decision = parsed_dict["decision"]
+        db_batch_item.score = parsed_dict["total_score"]
+        db_batch_item.summary = parsed_dict["reasoning"]
+        db_job.state_message = "Saved"
+        db_job.percentage = 90
+        time.sleep(5)
+        db_job.state_message = "Complete"
+        db_job.percentage = 100
+        time.sleep(60)
+        db.delete(db_job)
+    except:
+        db_job.state_message = "Failed"
+        time.sleep(60)
+        db.delete(db_job)
+        db.delete(db_batch_item)
+

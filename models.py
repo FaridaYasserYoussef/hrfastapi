@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Float
 from sqlalchemy.orm import relationship
 from database import Base
 from sqlalchemy.sql import func
@@ -28,5 +28,28 @@ class Resume(Base):
     report_md = Column(String, default= "")
     chat = relationship("Chat", back_populates= "resumes")
 
+class Batch(Base):
+    __tablename__ = "batches"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    number_of_items = Column(Integer)
+    chat_id = Column(Integer, ForeignKey("chats.id"))
+    
 
+
+class BatchItem(Base):
+    __tablename__ = "batch_items"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    batch_id = Column(Integer, ForeignKey("batches.id"))
+    md_report = Column(String, default= "")
+    candidate_name = Column(String, default= "")
+    score = Column(Float, default=0.0)
+    decision = Column(String, default= "")
+    summary = Column(String, default= "")
+
+class Jobs(Base):
+    __tablename__ = "jobs"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    batch_item_id = Column(Integer, ForeignKey("batch_items.id"))
+    percentage = Column(Integer, default= 0)
+    state_message = Column(String, default= "Starting")
 

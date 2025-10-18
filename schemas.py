@@ -107,3 +107,15 @@ class ConvertMdToPdfRequest(BaseModel):
 
 class SetRubricToNullRequest(BaseModel):
     chat_id: int
+
+class GetBatchStatusRequest(BaseModel):
+    batch_job_id: str
+
+
+class GetJobsStatusRequest(BaseModel):
+    job_ids: List[int]
+
+
+class TriggerPostProcessingRequest(BaseModel):
+    chat_id: int
+    batch_job_id: str

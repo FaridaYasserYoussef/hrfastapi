@@ -5,6 +5,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pathlib import Path
 import shutil
 import uuid
+import openai
+from fastapi import BackgroundTasks
+
 from utils.util_functions_stream import *
 from utils.util_functions import *
 from utils.util_exceptions import *
@@ -24,6 +27,9 @@ import json
 import asyncio
 import time
 import pandas as pd
+import zipfile
+from pprint import pprint
+import traceback as tb
 models.Base.metadata.create_all(bind = engine)
 app = FastAPI()
 UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
@@ -134,6 +140,7 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
             meta = json.loads(metadata)
         allowed_extensions = {"pdf"}
         file_names = []
+        original_filenames = []
         save_paths = []
         for file in files:
             original_extension = Path(file.filename).suffix.lower().lstrip(".")
@@ -141,16 +148,19 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
                 return {"message": "error: file type is not allowed"}
             unique_filename = f"{uuid.uuid4()}.{original_extension}"
             file_names.append(unique_filename)
-        
+        next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
         if len(files) == len(file_names):
             db_batch = models.Batch(
                 chat_id = meta["chat_id"],
                 number_of_items = len(files)
                 
             )
+            
             tasks = []
-            next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
+            
             db_batch.id = next_id
+            db.add(db_batch)
+            db.commit()
             db_chat = db.query(models.Chat).filter(models.Chat.id == meta["chat_id"]).first()
             # models.Chat.rubric
             scoring_rubric =  db_chat.rubric
@@ -158,7 +168,7 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
             acceptance_threshold = db_chat.greater_than_accept
             borderline_threshold = db_chat.border_line
             rejection_threshold = db_chat.less_than_reject
-            os.mkdir(BATCH_DIR+"/batch_"+str(db_batch.id))
+            os.mkdir(str(BATCH_DIR)+"/batch_"+str(db_batch.id))
             for i in range(len(files)):
                 save_path = str(BATCH_DIR) + "/" + "batch_"+str(db_batch.id) + "/" + file_names[i]
                 print(save_path)
@@ -166,6 +176,7 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
                     shutil.copyfileobj(files[i].file, buffer)
                 if os.path.exists(save_path):
                     save_paths.append(save_path)
+                    original_filenames.append(files[i].filename)
                     resume_text = extract_text_from_pdf_stream("data/batches/"+ "batch_"+str(db_batch.id) + "/" + file_names[i])
                     task = {
                         "custom_id": f"task-{i}",
@@ -176,18 +187,12 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
                             "model": "gpt-4.1-mini",
                             "temperature": 0.0,
                             "max_tokens":3500,
-                            "response_format": { 
-                                "type": "json_object"
-                            },
                             "messages": [
                                 {
                                     "role": "system",
                                     "content": construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text)
-                                },
-                                {
-                                    "role": "user",
-                                    "content": text
                                 }
+                             
                             ],
                         }
                     }
@@ -210,7 +215,7 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
                         endpoint="/v1/chat/completions",
                         completion_window="24h"
                         )
-            return {"detail": "success", "batch_job_id": batch_job.id}
+            return {"detail": "success", "batch_job_id": batch_job.id, "original_file_names": original_filenames}
 
         else:
             raise Exception("missing files")
@@ -219,20 +224,63 @@ def batch_upload(files: list[UploadFile] =  File(...), metadata: str = Form(None
 
     except Exception as e:
         print(str(e))
+        tb.print_exc()
         return {"detail": "fail", "message": str(e)}
+
+
+# @app.post("/get_jobs_status")
+# def get_jobs_status(payload: schemas.GetJobsStatusRequest, db: Session = Depends(get_db)):
+#     try:
+#         all_job_states = []
+#         # batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+#         for job_id in payload.job_ids:
+#             print(job_id)
+#             job_db = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+#             all_job_states.append(job_db)
+#         print("all jobs state is", all_job_states)
+#         return {"detail": "success", "job_states": all_job_states}
+#     except Exception as e:
+#         return {"detail": "fail", "message": str(e)}
+
 
 
 @app.post("/get_jobs_status")
 def get_jobs_status(payload: schemas.GetJobsStatusRequest, db: Session = Depends(get_db)):
     try:
+        print(f"=== GET_JOBS_STATUS called with job_ids: {payload.job_dicts} ===")
         all_job_states = []
-        # batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
-        for job_id in payload.job_ids:
-            print(job_id)
-            job_db = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
-            all_job_states.append({"status": job_db.state_message, "percentage": job_db.percentage})
+        
+        for job_dict in payload.job_dicts:
+            print(f"Querying job_id: {job_dict["id"]}")
+            job_db = db.query(models.Jobs).filter(models.Jobs.id == job_dict["id"]).first()
+            
+            if job_db:
+                job_state = {
+                    "id": job_db.id,
+                    "batch_item_id": job_db.batch_item_id,
+                    "original_file_name": job_db.original_file_name,
+                    "state_message": job_db.state_message,
+                    "percentage": job_db.percentage
+                }
+                all_job_states.append(job_state)
+                print(f"Found job {job_dict["id"]}: {job_state}")
+            else:
+                # Job not found - it may have been deleted (completed)
+                print(f"Job {job_dict["id"]} not found in database (may be completed)")
+                all_job_states.append({
+                    "id": job_dict["id"],
+                    "state_message": "Completed",
+                    "percentage": 100,
+                    "original_file_name": job_dict.get("original_file_name"),
+                    "deleted": True
+                })
+        
+        print(f"Returning {len(all_job_states)} job states")
         return {"detail": "success", "job_states": all_job_states}
+        
     except Exception as e:
+        print(f"ERROR in get_jobs_status: {str(e)}")
+        tb.print_exc()
         return {"detail": "fail", "message": str(e)}
 
 
@@ -428,6 +476,17 @@ async def generate_job_description(payload: schemas.GenerateJobDescriptionReques
             db_chat_local.job_description = generated_jd
             db_chat_local.rubric = None
             local_db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+            batch_id = local_db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if local_db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+            if batch_id:
+                # delete batch from db
+                local_db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+                # delete batch items that are related to the batch
+                local_db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+                # delete the folders
+                folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+                if os.path.exists(folder_path):
+                    os.rmdir(folder_path)
+                    print("Folder deleted")
             local_db.commit()
         finally:
             local_db.close()
@@ -468,6 +527,17 @@ async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends
         db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
         db_chat.rubric = payload.rubric
         db_chat.resumes = []
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         return {"detail": "success"}
     except Exception as e:
@@ -476,7 +546,15 @@ async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends
 
 @app.post("/get_batch_status")
 async def get_batch_status(payload: schemas.GetBatchStatusRequest):
-    return get_batch_status(payload.batch_job_id)
+    try:
+        st = get_batch_status_helper(payload.batch_job_id)
+        print(st)
+        return {"status": get_batch_status_helper(payload.batch_job_id)}
+    except openai.APIConnectionError as e:
+        print(f"Connection error: {e}")
+        # Wait before retrying
+        time.sleep(60)  # Wait 1 minute
+        raise
 
 # @app.post("/save_rubric")
 # async def save_rubric(payload : schemas.EditRubricRequest, db: Session = Depends(get_db)):
@@ -542,6 +620,17 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
         db_chat.rubric = md_rubric
         print("md rubric is ", md_rubric)
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         return {"detail": "success", "rubric": md_rubric}
     except Exception as e:
@@ -574,6 +663,17 @@ async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session =
                     yield f"data: {json.dumps({'content': chunk.choices[0].delta.content})}\n\n"
             db_chat_local.rubric = generated_rubric
             local_db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+            batch_id = local_db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if local_db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+            if batch_id:
+                # delete batch from db
+                local_db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+                # delete batch items that are related to the batch
+                local_db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+                # delete the folders
+                folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+                if os.path.exists(folder_path):
+                    os.rmdir(folder_path)
+                    print("Folder deleted")
             local_db.commit()
         finally:
             local_db.close()
@@ -655,6 +755,15 @@ async def get_resume_analysis_result(payload: schemas.GenerateResumeReportReques
 @app.post("/get_all_chats", response_model= List[schemas.Chat])
 async def get_all_chats(db : Session = Depends(get_db)):
     chats = db.query(models.Chat).all()
+    for chat in chats:
+        data = {c.name: getattr(chat, c.name) for c in chat.__table__.columns}
+
+        # Add relationships manually
+        data["batch"] = getattr(chat, "batch", None)
+        data["resumes"] = getattr(chat, "resumes", [])
+
+        pprint(data)
+
     if(len(chats) == 0):
         new_chat = models.Chat()
         db.add(new_chat)
@@ -663,6 +772,12 @@ async def get_all_chats(db : Session = Depends(get_db)):
         chats = db.query(models.Chat).all()
     return chats
 
+@app.post("/get_batch_items_per_batch", response_model= schemas.Batch)
+async def get_batch_items_per_batch(payload: schemas.BatchRequest, db : Session = Depends(get_db)):
+    batch = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    return batch
 
 @app.post("/edit_chat_title", response_model= schemas.Chat)
 async def edit_chat_title(payload : schemas.EditChatTitleRequest, db : Session = Depends(get_db)):
@@ -683,6 +798,17 @@ async def edit_chat_greater_than_accept(payload: schemas.EditChatGreaterThanAcce
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.greater_than_accept = payload.greater_than_accept
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         db.refresh(db_chat)
         return db_chat
@@ -695,6 +821,17 @@ async def edit_chat_less_than_reject(payload: schemas.EditChatLessThanRejectRequ
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.less_than_reject = payload.less_than_reject
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR)  + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         db.refresh(db_chat)
         return db_chat
@@ -717,6 +854,17 @@ async def edit_chat_border_line(payload: schemas.EditChatBorderLineRequest, db :
             raise HTTPException(status_code=404, detail="Chat not found")
         db_chat.border_line = payload.border_line
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         db.refresh(db_chat)
         return db_chat
@@ -734,19 +882,40 @@ async def edit_chat_border_line_end(payload: schemas.EditChatBorderLineEndReques
         return db_chat
 
 
+
+
+
 @app.post("/delete_chat")
-async def delete_chat( payload : schemas.DeleteChatRequest, db: Session = Depends(get_db)):
-     try:
-        #   data = await request.json()
-          db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
-          if db_chat is None:
+async def delete_chat(payload: schemas.DeleteChatRequest, db: Session = Depends(get_db)):
+    try:
+        print("chat id is " + str(payload.chat_id))
+        db_chat = db.query(models.Chat).filter(models.Chat.id == payload.chat_id).first()
+        
+        if db_chat is None:
             raise HTTPException(status_code=404, detail="Chat not found")
-          db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
-          db.delete(db_chat)
-          db.commit()
-          return {"detail": "success"}
-     except Exception as e:
-         return {"detail": "fail", "message": str(e)}
+        
+        # Delete related resumes
+        db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        
+        # Delete batch items and batch
+        batch = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+        if batch:
+            batch_id = batch.id
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).delete(synchronize_session=False)
+            batch_folder = os.path.join(BATCH_DIR, f"batch_{batch_id}")
+            if os.path.exists(batch_folder):
+                shutil.rmtree(batch_folder)
+        
+        db.delete(db_chat)
+        
+        db.commit()
+        
+        return {"detail": "success"}
+    except Exception as e:
+        db.rollback()
+        tb.print_exc()
+        return {"detail": "fail", "message": str(e)}
      
 @app.post("/create_chat", response_model= schemas.Chat)
 async def create_chat(chat: schemas.ChatCreate, db: Session = Depends(get_db)):
@@ -774,6 +943,17 @@ async def edit_chat_job_description(payload: schemas.EditJobDescriptionRequest, 
         db_chat.job_description = payload.job_description
         db_chat.rubric = None
         db.query(models.Resume).filter(models.Resume.chat_id == payload.chat_id).delete(synchronize_session=False)
+        batch_id = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first().id if db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first() else None
+        if batch_id:
+            # delete batch from db
+            db.query(models.Batch).filter(models.Batch.id == batch_id).delete(synchronize_session=False)
+            # delete batch items that are related to the batch
+            db.query(models.BatchItem).filter(models.BatchItem.batch_id == batch_id).delete(synchronize_session=False)
+            # delete the folders
+            folder_path = str(BATCH_DIR) + "/batch_" + str(batch_id)
+            if os.path.exists(folder_path):
+                os.rmdir(folder_path)
+                print("Folder deleted")
         db.commit()
         db.refresh(db_chat)
         return db_chat
@@ -794,6 +974,73 @@ async def convert_md_to_pdf(payload: schemas.ConvertMdToPdfRequest):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     
+@app.post("/download_batch_item_report")
+async def download_batch_item_report(payload: schemas.DownloadBatchItemReport ,db : Session = Depends(get_db)):
+    try:
+        db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == payload.batch_item_id).first()
+        md_report = db_batch_item.md_report
+        pdf_filename = f"data/converted_files/{uuid.uuid4()}.pdf"
+        md_filename = f"data/converted_files/{uuid.uuid4()}.md"
+        with open(md_filename, "w", encoding="utf-8") as f:
+            f.write(md_report)
+        converter = Converter()
+        converter.convert(file_path=md_filename, output_path=pdf_filename, title="test")
+        os.unlink(md_filename)
+        return FileResponse(pdf_filename, media_type="application/pdf", filename="converted.pdf")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/convert_mds_to_pdfs")
+async def convert_md_to_pdf(payload: schemas.ConvertMultipleMdsToPdfsRequest, db : Session = Depends(get_db)):
+    md_files = []
+    pdf_files = []
+    zip_filename = None
+    try:
+        list_of_md = []
+        # output_files = []
+        for batch_item_id in payload.batch_items:
+            db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+            list_of_md.append(db_batch_item.md_report)
+        
+        for md in list_of_md:
+            pdf_filename = f"data/converted_files/{uuid.uuid4()}.pdf"
+            md_filename = f"data/converted_files/{uuid.uuid4()}.md"
+            with open(md_filename, "w", encoding="utf-8") as f:
+                f.write(md)
+            converter = Converter()
+            converter.convert(file_path=md_filename, output_path=pdf_filename, title="test")
+            md_files.append(md_filename)
+            os.unlink(md_filename)
+            # output_files.append(pdf_filename)
+            pdf_files.append(pdf_filename)
+        
+        zip_filename = f"data/converted_files/{uuid.uuid4()}.zip"
+        with zipfile.ZipFile(zip_filename, "w") as zipf:
+            for pdf in pdf_files:
+                zipf.write(pdf, arcname=os.path.basename(pdf))
+
+        return FileResponse(zip_filename, media_type="application/zip", filename="converted_files.zip")
+
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    
+    finally:
+        # Cleanup markdown and pdf files
+        for path in pdf_files:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+
+        # Optionally, also remove the zip file after sending if you don't need to keep it
+        if zip_filename and os.path.exists(zip_filename):
+            try:
+                os.remove(zip_filename)
+            except FileNotFoundError:
+                pass
+    
+
 
 # @app.post("/set_rubric_to_null")
 # async def set_rubric_to_null(payload: schemas.SetRubricToNullRequest, db: Session = Depends(get_db)):
@@ -812,7 +1059,9 @@ async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_d
         data = await request.json()
         print(data)
         db_resume = db.query(models.Resume).filter(models.Resume.chat_id == data["chat_id"]).first()
-        resume_pdf_content = extract_text_from_pdf_stream("code/data/uploads/"+db_resume.file_path)
+        # resume_pdf_content = extract_text_from_pdf_stream("code/data/uploads/"+db_resume.file_path)
+        resume_pdf_content = extract_text_from_pdf_stream(str(UPLOAD_DIR)+"/"+db_resume.file_path)
+
         def generate_response():
             # stream = main_chat_function_resume_stream(data["query"], resume_pdf_content, db_resume.report_md)
             metadata = get_chat_with_resume_metadata(data["query"], resume_pdf_content, db_resume.report_md, data["history"], data["summary"])
@@ -837,69 +1086,452 @@ async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_d
     
 
 
+# @app.post("/trigger_async_postprocessing")
+# async def trigger_async_postprocessing(payload: schemas.TriggerPostProcessingRequest, db: Session = Depends(get_db)):
+#     try:
+#         job_list = []
+#         client = OpenAI()
+#         original_filenames = payload.original_file_names
+#         batch_job = client.batches.retrieve(payload.batch_job_id)
+#         print(f"Batch Job ID: {payload.batch_job_id}")
+#         print(f"Batch Status: {batch_job.status}")
+#         print(f"Output File ID: {batch_job.output_file_id}")
+#         print(f"Error File ID: {batch_job.error_file_id}")
+#         print(f"Request Counts: {batch_job.request_counts}")
+#         print(f"Full Batch Object: {batch_job}")
+
+#         if batch_job.error_file_id:
+#             try:
+#                 error_content = client.files.content(batch_job.error_file_id).content
+#                 error_file_name = str(BATCH_DIR) + "/batch_9"  + "/error_file.jsonl"
+                
+#                 # Create directory if it doesn't exist
+#                 os.makedirs(os.path.dirname(error_file_name), exist_ok=True)
+                
+#                 with open(error_file_name, 'wb') as file:
+#                     file.write(error_content)
+                
+#                 print(f"Error file downloaded to: {error_file_name}")
+                
+#                 # Parse and print errors
+#                 with open(error_file_name, 'r') as file:
+#                     print("\n=== ERROR FILE CONTENTS ===")
+#                     for line in file:
+#                         error_obj = json.loads(line.strip())
+#                         print(json.dumps(error_obj, indent=2))
+#                     print("=== END ERROR FILE ===\n")
+                    
+#             except Exception as e:
+#                 print(f"Could not download error file: {str(e)}")
+
+#         result_file_id = batch_job.output_file_id
+#         result = client.files.content(result_file_id).content
+#         batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
+#         result_file_name = str(BATCH_DIR) + "/batch_" + str(batch_db.id) + "/output_file"
+#         print(result_file_name)
+#         with open(result_file_name, 'wb') as file:
+#             file.write(result)
+#         results = []
+#         with open(result_file_name, 'r') as file:
+#             for line in file:
+#                 json_object = json.loads(line.strip())
+#                 results.append(json_object)
+
+#         for res in results:
+#             if "error" in res:
+#                 continue
+#             custom_id = res.get("custom_id")
+#             if not custom_id:
+#                 continue
+#             try:
+#                 index = int(custom_id.split("-")[1])
+#                 original_filename = original_filenames[index]
+#             except (IndexError, ValueError) as e:
+#                 print(f"Error parsing custom_id: {custom_id}, error: {e}")
+#                 continue
+#             content = res["response"]["body"]["choices"][0]["message"]["content"]
+#             print("content is \n", content)
+#             db_batch_item = models.BatchItem(
+#                 batch_id = batch_db.id,
+#                 md_report = content
+                
+#             )
+#             db.add(db_batch_item)
+#             db.flush()
+            
+#             db_job = models.Jobs(
+#                 batch_item_id = db_batch_item.id,
+#                 original_file_name = original_filename
+#             )
+#             db.add(db_job)
+#             db.commit()  # Commit both together
+#             db.refresh(db_job)
+#             asyncio.create_task(post_processing_async_process(db_job.id, db_batch_item.id))
+#             job_list.append(db_job)
+#             print(job_list)
+#         return {"detail": "success", "job_list": job_list}
+#     except Exception as e:
+#         tb.print_exc()
+#         return {"detail": "fail", "message": str(e)}
+    
+
+
+
 @app.post("/trigger_async_postprocessing")
 async def trigger_async_postprocessing(payload: schemas.TriggerPostProcessingRequest, db: Session = Depends(get_db)):
     try:
-        job_ids = []
+        job_response_list = []
+        print("=== STARTING trigger_async_postprocessing ===")
+        job_list = []
         client = OpenAI()
+        original_filenames = payload.original_file_names
+        print(f"Original filenames: {original_filenames}")
+        
         batch_job = client.batches.retrieve(payload.batch_job_id)
+        print(f"Batch Job ID: {payload.batch_job_id}")
+        print(f"Batch Status: {batch_job.status}")
+        print(f"Output File ID: {batch_job.output_file_id}")
+        print(f"Error File ID: {batch_job.error_file_id}")
+        print(f"Request Counts: {batch_job.request_counts}")
+        print(f"Full Batch Object: {batch_job}")
+
+        if batch_job.error_file_id:
+            try:
+                error_content = client.files.content(batch_job.error_file_id).content
+                error_file_name = str(BATCH_DIR) + "/batch_9" + "/error_file.jsonl"
+                
+                os.makedirs(os.path.dirname(error_file_name), exist_ok=True)
+                
+                with open(error_file_name, 'wb') as file:
+                    file.write(error_content)
+                
+                print(f"Error file downloaded to: {error_file_name}")
+                
+                with open(error_file_name, 'r') as file:
+                    print("\n=== ERROR FILE CONTENTS ===")
+                    for line in file:
+                        error_obj = json.loads(line.strip())
+                        print(json.dumps(error_obj, indent=2))
+                    print("=== END ERROR FILE ===\n")
+                    
+            except Exception as e:
+                print(f"Could not download error file: {str(e)}")
+
+        print("=== RETRIEVING RESULT FILE ===")
         result_file_id = batch_job.output_file_id
+        print(f"Result file ID: {result_file_id}")
+        
         result = client.files.content(result_file_id).content
+        print(f"Result content length: {len(result)}")
+        
+        print("=== QUERYING BATCH FROM DB ===")
         batch_db = db.query(models.Batch).filter(models.Batch.chat_id == payload.chat_id).first()
-        result_file_name = BATCH_DIR + "/batch_" + str(batch_db.id) + "output_file"
-        print(result_file_name)
+        
+        if not batch_db:
+            print(f"ERROR: No batch found for chat_id: {payload.chat_id}")
+            return {"detail": "fail", "message": f"No batch found for chat_id: {payload.chat_id}"}
+        
+        print(f"Found batch_db with id: {batch_db.id}")
+        
+        result_file_name = str(BATCH_DIR) + "/batch_" + str(batch_db.id) + "/output_file"
+        print(f"Result file name: {result_file_name}")
+        
+        # Create directory if it doesn't exist
+        os.makedirs(os.path.dirname(result_file_name), exist_ok=True)
+        
         with open(result_file_name, 'wb') as file:
             file.write(result)
+        print(f"Result file written successfully")
+        
+        print("=== PARSING RESULTS ===")
         results = []
         with open(result_file_name, 'r') as file:
             for line in file:
                 json_object = json.loads(line.strip())
                 results.append(json_object)
+        
+        print(f"Total results parsed: {len(results)}")
 
-        for res in results:
-            if "error" in res:
+        print("=== PROCESSING RESULTS ===")
+        for idx, res in enumerate(results):
+            print(f"\n--- Processing result {idx + 1}/{len(results)} ---")
+            
+            if res.get("error"):
+                print(f"Skipping result {idx} due to error: {res.get('error')}")
                 continue
-            content = result["response"]["body"]["choices"][0]["message"]["content"]
+                
+            custom_id = res.get("custom_id")
+            print(f"Custom ID: {custom_id}")
+            
+            if not custom_id:
+                print(f"Skipping result {idx} - no custom_id")
+                continue
+                
+            try:
+                index = int(custom_id.split("-")[1])
+                print(f"Parsed index: {index}")
+                
+                if index >= len(original_filenames):
+                    print(f"ERROR: Index {index} out of range for original_filenames (length: {len(original_filenames)})")
+                    continue
+                    
+                original_filename = original_filenames[index]
+                print(f"Original filename: {original_filename}")
+                
+            except (IndexError, ValueError) as e:
+                print(f"Error parsing custom_id: {custom_id}, error: {e}")
+                continue
+            
+            print("Extracting content...")
+            try:
+                content = res["response"]["body"]["choices"][0]["message"]["content"]
+                print(f"Content extracted, length: {len(content)}")
+            except (KeyError, IndexError) as e:
+                print(f"ERROR extracting content: {e}")
+                print(f"Response structure: {res}")
+                continue
+            
+            print("Creating BatchItem...")
             db_batch_item = models.BatchItem(
-                batch_id = batch_db.id,
-                md_report = content
+                batch_id=batch_db.id,
+                md_report=content
             )
-            db_job = models.Job(
-                batch_item_id = db_batch_item.id
+            db.add(db_batch_item)
+            print("BatchItem added to session")
+            
+            db.flush()
+            print(f"BatchItem flushed, ID: {db_batch_item.id}")
+            
+            print("Creating Job...")
+            db_job = models.Jobs(
+                batch_item_id=db_batch_item.id,
+                original_file_name=original_filename
             )
+            db.add(db_job)
+            print("Job added to session")
+            
+            db.commit()
+            print(f"Committed to DB - Job ID: {db_job.id}, BatchItem ID: {db_batch_item.id}")
+            
+     
+            
+            # background_tasks.add_task(post_processing_async_process, db_job.id, db_batch_item.id)
+            # print(f"Background task scheduled for job {db_job.id}")
             asyncio.create_task(post_processing_async_process(db_job.id, db_batch_item.id))
-            job_ids.append(db_job.id)
-        return {"detail": "success", "job_ids_list": job_ids}
+            print(f"Async task created for job {db_job.id}")
+
+
+            job_response_list.append({
+                "id": db_job.id,
+                "batch_item_id": db_batch_item.id,
+                "original_file_name": db_job.original_file_name,
+                "state_message": db_job.state_message,
+                "percentage": db_job.percentage
+            })
+            # job_list.append(db_job)
+            print(f"Job added to job_list. Current job_list length: {len(job_list)}")
+            
+        print(f"\n=== FINAL JOB LIST (length: {len(job_list)}) ===")
+        print(job_list)
+        
+        return {"detail": "success", "job_list": job_response_list}
+        
     except Exception as e:
+        print(f"\n!!! EXCEPTION CAUGHT !!!")
+        print(f"Exception type: {type(e).__name__}")
+        print(f"Exception message: {str(e)}")
+        tb.print_exc()
         return {"detail": "fail", "message": str(e)}
+
+
+
+# def post_processing_async_process(job_id, batch_item_id):
+#     db = SessionLocal()
+#     try:
+#         print(f"post_processing_async_process has been triggered for job id {job_id}")
+#         db_job = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+#         db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+        
+#         if not db_job or not db_batch_item:
+#             print(f"Job {job_id} or BatchItem {batch_item_id} not found")
+#             return
+            
+#         db_job.state_message = "Started Parsing"
+#         db_job.percentage = 10
+#         db.commit()
+        
+#         parsed_dict = parse_resume_report(db_batch_item.md_report)
+        
+#         db_job.state_message = "Done Parsing"
+#         db_job.percentage = 40
+#         db.commit()
+#         time.sleep(5)
+        
+#         db_job.state_message = "Saving"
+#         db_job.percentage = 50
+#         db.commit()
+        
+#         db_batch_item.candidate_name = parsed_dict["name"]
+#         db_batch_item.decision = parsed_dict["decision"]
+#         db_batch_item.score = parsed_dict["total_score"]
+#         db_batch_item.summary = parsed_dict["reasoning"]
+#         db.commit()
+        
+#         db_job.state_message = "Saved"
+#         db_job.percentage = 90
+#         db.commit()
+#         time.sleep(5)
+        
+#         db_job.state_message = "Complete"
+#         db_job.percentage = 100
+#         db.commit()
+#         time.sleep(60)
+        
+#         db.delete(db_job)
+#         db.commit()
+#     except Exception as e:
+#         tb.print_exc()
+#         db_job.state_message = "Failed"
+#         db.commit()
+#         time.sleep(60)
+#         db.delete(db_job)
+#         db.delete(db_batch_item)
+#         db.commit()
+#     finally:
+#         db.close()
+
+
+
+import asyncio
+
+# async def post_processing_async_process(job_id, batch_item_id):  # ✅ Make it async
+#     db = SessionLocal()
+#     try:
+#         print(f"post_processing_async_process has been triggered for job id {job_id}")
+#         db_job = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+#         db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+        
+#         if not db_job or not db_batch_item:
+#             print(f"Job {job_id} or BatchItem {batch_item_id} not found")
+#             return
+            
+#         db_job.state_message = "Started Parsing"
+#         db_job.percentage = 10
+#         db.commit()
+        
+#         parsed_dict = parse_resume_report(db_batch_item.md_report)
+        
+#         db_job.state_message = "Done Parsing"
+#         db_job.percentage = 40
+#         db.commit()
+#         await asyncio.sleep(5)  # ✅ Use asyncio.sleep instead of time.sleep
+        
+#         db_job.state_message = "Saving"
+#         db_job.percentage = 50
+#         db.commit()
+        
+#         db_batch_item.candidate_name = parsed_dict["name"]
+#         db_batch_item.decision = parsed_dict["decision"]
+#         db_batch_item.score = parsed_dict["total_score"]
+#         db_batch_item.summary = parsed_dict["reasoning"]
+#         db.commit()
+        
+#         db_job.state_message = "Saved"
+#         db_job.percentage = 90
+#         db.commit()
+#         await asyncio.sleep(5)  # ✅ Use asyncio.sleep
+        
+#         db_job.state_message = "Complete"
+#         db_job.percentage = 100
+#         db.commit()
+#         await asyncio.sleep(60)  # ✅ Use asyncio.sleep
+        
+#         db.delete(db_job)
+#         db.commit()
+#     except Exception as e:
+#         tb.print_exc()
+#         try:
+#             if db_job:
+#                 db_job.state_message = "Failed"
+#                 db.commit()
+#                 await asyncio.sleep(60)  # ✅ Use asyncio.sleep
+#                 db.delete(db_job)
+#             if db_batch_item:
+#                 db.delete(db_batch_item)
+#             db.commit()
+#         except Exception as cleanup_error:
+#             print(f"Error during cleanup: {cleanup_error}")
+#             db.rollback()
+#     finally:
+#         db.close()
+
+
+
+
+async def post_processing_async_process(job_id, batch_item_id):
+    # ✅ Create a new session using run_in_executor for DB operations
+    loop = asyncio.get_event_loop()
     
-
-async def post_processing_async_process(job_id, batch_item_id, db: Session = Depends(get_db)):
-    db_job = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
-    db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
-    try:
-        db_job.state_message = "Started Parsing"
-        db_job.percentage = 10
-        parsed_dict = parse_resume_report(db_batch_item.md_report)
-        db_job.state_message = "Done Parsing"
-        db_job.percentage = 40
-        time.sleep(5)
-        db_job.state_message = "Saving"
-        db_job.percentage = 50
-        db_batch_item.candidate_name = parsed_dict["name"]
-        db_batch_item.decision = parsed_dict["decision"]
-        db_batch_item.score = parsed_dict["total_score"]
-        db_batch_item.summary = parsed_dict["reasoning"]
-        db_job.state_message = "Saved"
-        db_job.percentage = 90
-        time.sleep(5)
-        db_job.state_message = "Complete"
-        db_job.percentage = 100
-        time.sleep(60)
-        db.delete(db_job)
-    except:
-        db_job.state_message = "Failed"
-        time.sleep(60)
-        db.delete(db_job)
-        db.delete(db_batch_item)
-
+    def run_blocking_process():
+        db = SessionLocal()
+        try:
+            print(f"post_processing_async_process has been triggered for job id {job_id}")
+            db_job = db.query(models.Jobs).filter(models.Jobs.id == job_id).first()
+            db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+            
+            if not db_job or not db_batch_item:
+                print(f"Job {job_id} or BatchItem {batch_item_id} not found")
+                return
+                
+            db_job.state_message = "Started Parsing"
+            db_job.percentage = 10
+            db.commit()
+            
+            parsed_dict = parse_resume_report(db_batch_item.md_report)
+            
+            db_job.state_message = "Done Parsing"
+            db_job.percentage = 40
+            db.commit()
+            time.sleep(5)
+            
+            db_job.state_message = "Saving"
+            db_job.percentage = 50
+            db.commit()
+            
+            db_batch_item.candidate_name = parsed_dict["name"]
+            db_batch_item.decision = parsed_dict["decision"]
+            db_batch_item.score = parsed_dict["total_score"]
+            db_batch_item.summary = parsed_dict["reasoning"]
+            db.commit()
+            
+            db_job.state_message = "Saved"
+            db_job.percentage = 90
+            db.commit()
+            time.sleep(5)
+            
+            db_job.state_message = "Complete"
+            db_job.percentage = 100
+            db.commit()
+            time.sleep(60)
+            
+            db.delete(db_job)
+            db.commit()
+        except Exception as e:
+            tb.print_exc()
+            try:
+                if db_job:
+                    db_job.state_message = "Failed"
+                    db.commit()
+                    time.sleep(60)
+                    db.delete(db_job)
+                if db_batch_item:
+                    db.delete(db_batch_item)
+                db.commit()
+            except Exception as cleanup_error:
+                print(f"Error during cleanup: {cleanup_error}")
+                db.rollback()
+        finally:
+            db.close()
+    
+    # ✅ Run blocking operations in thread pool to avoid blocking event loop
+    await loop.run_in_executor(None, run_blocking_process)

@@ -30,16 +30,44 @@ class ChatBase(BaseModel):
 class ChatCreate(ChatBase):
     pass
 
-class Chat(ChatBase):
+
+
+
+
+
+class BatchItem(BaseModel):
     id: int
-    resumes: List[Resume] = []
+    batch_id: int
+    md_report: str
+    candidate_name: str
+    score: float
+    decision: str
+    summary: str
 
     class Config:
         from_attributes = True
 
+
+class Batch(BaseModel):
+    id: int
+    number_of_items: int
+    chat_id: int
+    batch_items: List[BatchItem] = []
+
+    class Config:
+        from_attributes = True
+
+class Chat(ChatBase):
+    id: int
+    resumes: List[Resume] = []
+    batch: Optional[Batch] = None
+
+    class Config:
+        from_attributes = True
+
+
 class ChatWithResumes(Chat):
     resumes: List[Resume]
-
 
 class DeleteChatRequest(BaseModel):
     chat_id: int
@@ -113,9 +141,20 @@ class GetBatchStatusRequest(BaseModel):
 
 
 class GetJobsStatusRequest(BaseModel):
-    job_ids: List[int]
+    job_dicts: List[dict]
 
 
 class TriggerPostProcessingRequest(BaseModel):
     chat_id: int
     batch_job_id: str
+    original_file_names: List[str]
+
+class ConvertMultipleMdsToPdfsRequest(BaseModel):
+    batch_items: List[int]
+
+class BatchRequest(BaseModel):
+    chat_id: int
+
+
+class DownloadBatchItemReport(BaseModel):
+    batch_item_id: int

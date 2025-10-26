@@ -740,7 +740,7 @@ def get_chat_with_resume_metadata(query, resume_text, ai_report, messages, old_s
         return {"did_summarize": False, "new_summary": "",  "follow_up": False}
     
 
-def get_batch_status(batch_job_id):
+def get_batch_status_helper(batch_job_id):
     client = OpenAI()
     batch_job = client.batches.retrieve(batch_job_id)
     return batch_job.status

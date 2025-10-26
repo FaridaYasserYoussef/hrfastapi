@@ -18,6 +18,7 @@ class Chat(Base):
     less_than_reject = Column(Integer, default= 50)
     date_created = Column(DateTime, index= True, default= func.now())
     resumes = relationship("Resume", back_populates= "chat")
+    batch = relationship("Batch", back_populates= "chat", uselist=False)
 
 class Resume(Base):
     __tablename__ = "resumes"
@@ -33,6 +34,8 @@ class Batch(Base):
     id = Column(Integer, primary_key = True, index=True, autoincrement= True)
     number_of_items = Column(Integer)
     chat_id = Column(Integer, ForeignKey("chats.id"))
+    chat = relationship("Chat", back_populates= "batch")
+    batch_items = relationship("BatchItem", back_populates="batch")
     
 
 
@@ -45,6 +48,8 @@ class BatchItem(Base):
     score = Column(Float, default=0.0)
     decision = Column(String, default= "")
     summary = Column(String, default= "")
+    batch = relationship("Batch", back_populates= "batch_items")
+
 
 class Jobs(Base):
     __tablename__ = "jobs"
@@ -52,4 +57,5 @@ class Jobs(Base):
     batch_item_id = Column(Integer, ForeignKey("batch_items.id"))
     percentage = Column(Integer, default= 0)
     state_message = Column(String, default= "Starting")
+    original_file_name = Column(String)
 

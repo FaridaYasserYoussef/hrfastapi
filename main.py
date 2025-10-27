@@ -1059,8 +1059,8 @@ async def chat_with_file_stream_v2(request: Request, db: Session = Depends(get_d
         data = await request.json()
         print(data)
         db_resume = db.query(models.Resume).filter(models.Resume.chat_id == data["chat_id"]).first()
-        # resume_pdf_content = extract_text_from_pdf_stream("code/data/uploads/"+db_resume.file_path)
-        resume_pdf_content = extract_text_from_pdf_stream(str(UPLOAD_DIR)+"/"+db_resume.file_path)
+        resume_pdf_content = extract_text_from_pdf_stream("code/data/uploads/"+db_resume.file_path)
+        # resume_pdf_content = extract_text_from_pdf_stream(str(UPLOAD_DIR)+"/"+db_resume.file_path)
 
         def generate_response():
             # stream = main_chat_function_resume_stream(data["query"], resume_pdf_content, db_resume.report_md)

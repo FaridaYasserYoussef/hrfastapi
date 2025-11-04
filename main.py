@@ -444,6 +444,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         purpose="batch"
                     )
                     print(f"✅ File uploaded to OpenAI: {batch_file.id}")
+                    break
                 except openai.APIConnectionError as e:
 
                     print(f"❌ Failed to upload to OpenAI: {e}")

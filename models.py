@@ -55,7 +55,15 @@ class Jobs(Base):
     __tablename__ = "jobs"
     id = Column(Integer, primary_key = True, index=True, autoincrement= True)
     batch_item_id = Column(Integer, ForeignKey("batch_items.id"))
+    chat_id = Column(Integer, ForeignKey("chats.id"), nullable= True)
     percentage = Column(Integer, default= 0)
     state_message = Column(String, default= "Starting")
     original_file_name = Column(String)
 
+
+
+class ActiveBatchStates(Base):
+    __tablename__  = "active_batch_states"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    chat_id = Column(Integer, ForeignKey("chats.id"))
+    state_message = Column(String, default= "uploading")

@@ -39,10 +39,10 @@ class BatchItem(BaseModel):
     id: int
     batch_id: int
     md_report: str
-    candidate_name: str
-    score: float
-    decision: str
-    summary: str
+    candidate_name: Optional[str] = ""
+    score: Optional[float] = 0.0
+    decision: Optional[str] = ""
+    summary: Optional[str] = ""
 
     class Config:
         from_attributes = True

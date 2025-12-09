@@ -397,7 +397,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         raise
                     
                     enc = tiktoken.get_encoding("o200k_base")
-                    resume_tokens = len(enc.encode(text))
+                    resume_tokens = len(enc.encode(resume_text))
                     if resume_tokens > 15000:
                         max_tokens = 12000
                     elif resume_tokens > 10000:

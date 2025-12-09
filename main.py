@@ -7,7 +7,7 @@ import shutil
 import uuid
 import openai
 from fastapi import BackgroundTasks
-
+import tiktoken
 from utils.util_functions_stream import *
 from utils.util_functions import *
 from utils.util_exceptions import *
@@ -396,6 +396,17 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         print(f"    ❌ Failed to extract text: {e}")
                         raise
                     
+                    enc = tiktoken.get_encoding("o200k_base")
+                    resume_tokens = len(enc.encode(text))
+                    if resume_tokens > 15000:
+                        max_tokens = 12000
+                    elif resume_tokens > 10000:
+                        max_tokens = 10000
+                    elif resume_tokens > 7000:
+                        max_tokens = 5000
+                    else:
+                        max_tokens = 3500
+                    
                     task = {
                         "custom_id": f"task-{i}",
                         "method": "POST",
@@ -403,7 +414,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         "body": {
                             "model": "gpt-4.1-mini",
                             "temperature": 0.0,
-                            "max_tokens": 3500,
+                            "max_tokens": max_tokens,
                             "messages": [
                                 {
                                     "role": "system",

@@ -93,11 +93,44 @@ async def send_snapshot(ws: WebSocket):
                         "original_file_name": j.original_file_name,
                         "state_message": j.state_message,
                         "percentage": j.percentage,
+                        "failure_reason": j.failure_reason if j.state_message == "failed" else None
                     }
                     for j in db_jobs
                 ]
                 batch_state["jobs"] = job_response_list
+            elif active_batch.state_message == "validating":
+                db_validate_jobs =  (
+                    db.query(models.ValidatingJobs)
+                    .filter(models.ValidatingJobs.chat_id == active_batch.chat_id)
+                    .all()
+                )
+                validate_job_response_list = [
+                    {
+                        "id": val_j.id,
+                        "original_file_name": val_j.original_file_name,
+                        "state_message": val_j.state_message,
+                        "failure_reason": val_j.failure_reason if val_j.state_message == "failed" else None
 
+                    }
+                    for val_j in db_validate_jobs
+                ]
+                batch_state["val_jobs"] = validate_job_response_list
+            elif active_batch.state_message == "generating":
+                db_generate_jobs =  (
+                    db.query(models.GeneratingJobs)
+                    .filter(models.GeneratingJobs.chat_id == active_batch.chat_id)
+                    .all()
+                )
+                generate_job_response_list = [
+                    {
+                    "id": gen_j.id,
+                    "original_file_name": gen_j.original_file_name,
+                    "state_message": gen_j.state_message,
+                    "failure_reason": gen_j.failure_reason if gen_j.state_message == "failed" else None
+                    }
+                    for gen_j in db_generate_jobs
+                ]
+                batch_state["gen_jobs"] = generate_job_response_list
             list_of_states.append(batch_state)
 
     await ws.send_json({"type": "snapshot", "data": list_of_states})
@@ -286,379 +319,430 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
     print("\n" + "="*80)
     print("🚀 BATCH_UPLOAD STARTED")
     print("="*80)
+    db_chat = db.query(models.Chat).filter(models.Chat.id == meta["chat_id"]).first()
+    if not db_chat:
+        print(f"❌ No chat found with ID: {meta['chat_id']}")
+        raise Exception(f"Chat not found: {meta['chat_id']}")
     
+    scoring_rubric = db_chat.rubric
+    job_description = db_chat.job_description
+    acceptance_threshold = db_chat.greater_than_accept
+    borderline_threshold = db_chat.border_line
+    rejection_threshold = db_chat.less_than_reject
     try:
         print("📝 Step 1: Parsing metadata")
         meta = {}
         if metadata:
             meta = json.loads(metadata)
         print(f"✅ Metadata parsed: {meta}")
-        
+        broadcast_update({"state_message": "uploaded", "chat_id": meta["chat_id"]})
+        await asyncio.sleep(0.1)
+
         print("\n📝 Step 2: Creating ActiveBatchStates")
         db_active_batch = models.ActiveBatchStates(
             chat_id=meta["chat_id"],
-            state_message="uploading"  # ⚠️ ADD THIS - it was missing!
+            state_message="uploaded"  # ⚠️ ADD THIS - it was missing!
         )
         db.add(db_active_batch)
         db.commit()
         db.refresh(db_active_batch)
         print(f"✅ ActiveBatchStates created with ID: {db_active_batch.id if hasattr(db_active_batch, 'id') else 'NO ID'}")
         
-        print("\n📝 Step 3: Broadcasting 'uploading' state")
-        await broadcast_update({"state_message": "uploading", "chat_id": meta["chat_id"]})
-        await asyncio.sleep(0.1)
-        print("✅ Broadcast sent")
-        
-        async_pp_tasks = []
         allowed_extensions = {"pdf"}
         file_names = []
         original_filenames = []
         save_paths = []
+        file_names_for_validation = []
+        for file in files:
+            val_job = models.ValidatingJobs(
+                        chat_id=meta["chat_id"],
+                        original_file_name=file.filename
+                    )
+            db.add(val_job)
+            db.commit()
+            db.refresh(val_job)
+            parsed_val_job = {"original_file_name": file.filename, "state_message": "validating", "id": val_job.id}
+            file_names_for_validation.append(parsed_val_job)
+        
+        # db_active_batch = db.query(models.ActiveBatchStates).filter(models.ActiveBatchStates.chat_id == meta["chat_id"]).first()
+        db_active_batch.state_message = "validating"
+        db.commit()
         
         print(f"\n📝 Step 4: Validating {len(files)} files")
+        
+
+        
+        broadcast_update({"state_message": "validating", "chat_id": meta["chat_id"], "val_jobs": file_names_for_validation})
+        await asyncio.sleep(0.1)
+
+        passed_prompts = []
+        successful_files = []
         for idx, file in enumerate(files):
             print(f"  Checking file {idx + 1}: {file.filename}")
+            target_job = file_names_for_validation[idx]
             original_extension = Path(file.filename).suffix.lower().lstrip(".")
             if original_extension not in allowed_extensions:
-                print(f"❌ Invalid file type: {original_extension}")
-                db.delete(db_active_batch)
+                
+                db_val_job = db.query(models.ValidatingJobs).filter(models.ValidatingJobs.id == target_job["id"]).first()
+                db_val_job.state_message = "failed"
+                db_val_job.failure_reason = "invalid file type"
                 db.commit()
-                return {"detail": "fail", "message": "error: file type is not allowed"}
+                target_job["state_message"] = "failed"
+                target_job["failure_reason"] = "invalid file type"
+                broadcast_update({"state_message": "validation-job-update", "chat_id": meta["chat_id"], "val_job": target_job})
+                await asyncio.sleep(0.1)
+
+                continue
             unique_filename = f"{uuid.uuid4()}.{original_extension}"
-            file_names.append(unique_filename)
-        print(f"✅ All {len(files)} files validated")
+            
+            temp_save_path = "data/batches/"  + unique_filename
+            try:
+                with open(temp_save_path, "wb") as buffer:
+                    shutil.copyfileobj(file.file, buffer)
+                    print(f"    ✅ File saved")
+                if os.path.exists(temp_save_path):
+                    resume_text = extract_text_from_pdf_stream("data/batches/" + unique_filename)
+                    whole_prompt = construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text)
+                    enc = tiktoken.get_encoding("o200k_base")
+                    tokens_in_prompt = len(enc.encode(whole_prompt))
+                    if os.path.exists(temp_save_path):
+                        os.remove(temp_save_path)
+                        print("    🗑️ File deleted")
+                    if tokens_in_prompt > 32768:
+                        db_val_job = db.query(models.ValidatingJobs).filter(models.ValidatingJobs.id == target_job["id"]).first()
+                        db_val_job.state_message = "failed"
+                        db_val_job.failure_reason = "resume is too long"
+                        db.commit()
+                        target_job["state_message"] = "failed"
+                        target_job["failure_reason"] = "resume is too long"
+                        broadcast_update({"state_message": "validation-job-update", "chat_id": meta["chat_id"], "val_job": target_job})
+                        await asyncio.sleep(0.1)
+
+                        continue
+                    else:
+                        db_val_job = db.query(models.ValidatingJobs).filter(models.ValidatingJobs.id == target_job["id"]).first()
+                        db_val_job.state_message = "validated"
+                        db.commit()
+                        target_job["state_message"] = "validated"
+                        broadcast_update({"state_message": "validation-job-update", "chat_id": meta["chat_id"], "val_job": target_job})
+                        await asyncio.sleep(0.1)
+                        passed_prompts.append(whole_prompt)
+                        successful_files.append(file)
+                        file_names.append(unique_filename)
+
+            except Exception as e:
+                db_val_job = db.query(models.ValidatingJobs).filter(models.ValidatingJobs.id == target_job["id"]).first()
+                db_val_job.state_message = "failed"
+                db_val_job.failure_reason = "failed to open"
+                db.commit()
+                target_job["state_message"] = "failed"
+                target_job["failure_reason"] = "failed to open"
+                broadcast_update({"state_message": "validation-job-update", "chat_id": meta["chat_id"], "val_job": target_job})
+                await asyncio.sleep(0.1)
+
+                continue
+            file_names_for_generation = []
+            for file in successful_files:
+                gen_job = models.GeneratingJobs(
+                            chat_id=meta["chat_id"],
+                            original_file_name=file.filename
+                        )
+                db.add(gen_job)
+                db.commit()
+                db.refresh(gen_job)
+                parsed_gen_job = {"original_file_name": file.filename, "state_message": "generating", "id": gen_job.id}
+                file_names_for_generation.append(parsed_gen_job)
+            db.query(models.ValidatingJobs).filter(models.ValidatingJobs.chat_id == meta["chat_id"]).delete(synchronize_session=False)
+            # db_active_batch = db.query(models.ActiveBatchStates).filter(models.ActiveBatchStates.chat_id == meta["chat_id"]).first()
+            db_active_batch.state_message = "generatng"
+            db.commit()
+            broadcast_update({"state_message": "generating", "chat_id": meta["chat_id"], "gen_jobs": file_names_for_generation})
+            await asyncio.sleep(0.1)
+
+
+
+
         
         print("\n📝 Step 5: Getting next batch ID")
         next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
         print(f"✅ Next batch ID: {next_id}")
         
-        if len(files) == len(file_names):
-            print("\n📝 Step 6: Creating Batch record")
-            db_batch = models.Batch(
-                chat_id=meta["chat_id"],
-                number_of_items=len(files)
-            )
-            db_batch.id = next_id
-            db.add(db_batch)
-            
-            print("  Committing batch to database...")
-            db.commit()
-            db.refresh(db_batch)
-            print(f"✅ Batch created with ID: {db_batch.id}")
-            
-            print("\n📝 Step 7: Fetching chat configuration")
-            db_chat = db.query(models.Chat).filter(models.Chat.id == meta["chat_id"]).first()
-            if not db_chat:
-                print(f"❌ No chat found with ID: {meta['chat_id']}")
-                raise Exception(f"Chat not found: {meta['chat_id']}")
-            
-            scoring_rubric = db_chat.rubric
-            job_description = db_chat.job_description
-            acceptance_threshold = db_chat.greater_than_accept
-            borderline_threshold = db_chat.border_line
-            rejection_threshold = db_chat.less_than_reject
-            print(f"✅ Chat config loaded for chat_id: {meta['chat_id']}")
-            
-            print(f"\n📝 Step 8: Creating batch directory")
-            batch_dir = str(BATCH_DIR) + "/batch_" + str(db_batch.id)
-            print(f"  Directory: {batch_dir}")
-            try:
-                os.makedirs(batch_dir, exist_ok=True)
-                print(f"✅ Directory created")
-            except Exception as e:
-                print(f"❌ Failed to create directory: {e}")
-                raise
+        print("\n📝 Step 6: Creating Batch record")
+        db_batch = models.Batch(
+            chat_id=meta["chat_id"],
+            number_of_items=len(files)
+        )
+        db_batch.id = next_id
+        db.add(db_batch)
+        
+        print("  Committing batch to database...")
+        db.commit()
+        db.refresh(db_batch)
+        print(f"✅ Batch created with ID: {db_batch.id}")
+        
+        
+        print(f"✅ Chat config loaded for chat_id: {meta['chat_id']}")
+        
+        print(f"\n📝 Step 8: Creating batch directory")
+        batch_dir = str(BATCH_DIR) + "/batch_" + str(db_batch.id)
+        print(f"  Directory: {batch_dir}")
+        try:
+            os.makedirs(batch_dir, exist_ok=True)
+            print(f"✅ Directory created")
+        except Exception as e:
+            print(f"❌ Failed to create directory: {e}")
+            raise
 
-            print(f"\n📝 Step 9: Processing {len(files)} files")
-            tasks = []
-            for i in range(len(files)):
-                print(f"\n  Processing file {i + 1}/{len(files)}: {files[i].filename}")
-                save_path = str(BATCH_DIR) + "/" + "batch_" + str(db_batch.id) + "/" + file_names[i]
-                print(f"    Save path: {save_path}")
-                
-                try:
-                    with open(save_path, "wb") as buffer:
-                        shutil.copyfileobj(files[i].file, buffer)
-                    print(f"    ✅ File saved")
-                except Exception as e:
-                    print(f"    ❌ Failed to save file: {e}")
-                    raise
-                
-                if os.path.exists(save_path):
-                    save_paths.append(save_path)
-                    original_filenames.append(files[i].filename)
-                    
-                    print(f"    Extracting text from PDF...")
-                    try:
-                        resume_text = extract_text_from_pdf_stream("data/batches/" + "batch_" + str(db_batch.id) + "/" + file_names[i])
-                        print(f"    ✅ Text extracted ({len(resume_text)} chars)")
-                    except Exception as e:
-                        print(f"    ❌ Failed to extract text: {e}")
-                        raise
-                    
-                    # enc = tiktoken.get_encoding("o200k_base")
-                    # resume_tokens = len(enc.encode(resume_text))
-                    # if resume_tokens > 15000:
-                    #     max_tokens = 12000
-                    # elif resume_tokens > 10000:
-                    #     max_tokens = 10000
-                    # elif resume_tokens > 7000:
-                    #     max_tokens = 5000
-                    # else:
-                    #     max_tokens = 3500
-                    
-                    task = {
-                        "custom_id": f"task-{i}",
-                        "method": "POST",
-                        "url": "/v1/chat/completions",
-                        "body": {
-                            "model": "gpt-4.1-mini",
-                            "temperature": 0.0,
-                            "max_tokens": 32768,
-                            "messages": [
-                                {
-                                    "role": "system",
-                                    "content": construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text)
-                                }
-                            ],
-                        }
-                    }
-                    tasks.append(task)
-                    print(f"    ✅ Task created")
-            
-            print(f"\n✅ All {len(tasks)} tasks created")
-            
-            print("\n📝 Step 10: Writing batch JSONL file")
-            file_name = str(BATCH_DIR) + "/" + "batch_" + str(db_batch.id) + "/" + "batch_" + str(db_batch.id) + ".jsonl"
-            print(f"  File: {file_name}")
+        print(f"\n📝 Step 9: Processing {len(files)} files")
+        successfuly_generated_batch_items = []
+        successfuly_generated_filenames = []
+        for i in range(len(successful_files)):
+            print(f"\n  Processing file {i + 1}/{len(successful_files)}: {successful_files[i].filename}")
+            save_path = str(BATCH_DIR) + "/" + "batch_" + str(db_batch.id) + "/" + file_names[i]
+            print(f"    Save path: {save_path}")
             
             try:
-                with open(file_name, 'w') as file:
-                    for obj in tasks:
-                        file.write(json.dumps(obj) + '\n')
-                print(f"✅ JSONL file written with {len(tasks)} tasks")
+                with open(save_path, "wb") as buffer:
+                    shutil.copyfileobj(successful_files[i].file, buffer)
+                print(f"    ✅ File saved")
             except Exception as e:
-                print(f"❌ Failed to write JSONL: {e}")
+                print(f"    ❌ Failed to save file: {e}")
                 raise
             
-
-
-            print("\n📝 Step 11: Uploading to OpenAI")
-            max_retries = 10
-            attempts = 0
-            while attempts <= max_retries:
-                attempts += 1
+            if os.path.exists(save_path):
+                save_paths.append(save_path)
+                original_filenames.append(successful_files[i].filename)
+                
+                generated_report_stream = generate_resume_report_from_prompt(passed_prompts[i])
+                generated_report = ""
+                target_gen_job = file_names_for_generation[i]
                 try:
-                    client = OpenAI()
-                    batch_file = client.files.create(
-                        file=open(file_name, "rb"),
-                        purpose="batch"
-                    )
-                    print(f"✅ File uploaded to OpenAI: {batch_file.id}")
-                    break
-                except openai.APIConnectionError as e:
-
-                    print(f"❌ Failed to upload to OpenAI: {e}")
-                    if attempts == max_retries:
-                        raise
-                    else:
-                        print(f"⚠️ Attempt {attempts} failed. Retrying in {10}s...")
-                        await asyncio.sleep(10)
-                        pass
-            
-            print("\n📝 Step 12: Creating batch job")
-            try:
-                batch_job = client.batches.create(
-                    input_file_id=batch_file.id,
-                    endpoint="/v1/chat/completions",
-                    completion_window="24h"
-                )
-                print(f"✅ Batch job created: {batch_job.id}")
-            except Exception as e:
-                print(f"❌ Failed to create batch job: {e}")
-                raise
-            
-            print("\n📝 Step 13: Updating state to 'generating'")
-            db_active_batch.state_message = "generating"
-            db.commit()
-            await broadcast_update({"state_message": "generating", "chat_id": meta["chat_id"]})
-            await asyncio.sleep(0.1)
-            print("✅ State updated and broadcast")
-            
-            print("\n📝 Step 14: Polling for completion")
-            poll_count = 0
-            while True:
-                try:
-                    status = get_batch_status_helper(batch_job.id)
-                    poll_count += 1
-                    if poll_count % 10 == 0:  # Log every 10 polls
-                        print(f"  Poll #{poll_count}: Status = {status}")
-
-                    if status == "completed":
-                        print("✅ Batch complete!")
-                        break
-
-                    await asyncio.sleep(5)
-
-                except openai.APIConnectionError as e:
-                    print(f"⚠️ Connection error: {e}")
-                    await asyncio.sleep(60)
-                except Exception as e:
-                    print(f"❌ Polling error: {e}")
-                    raise
-            
-            print("\n📝 Step 15: Updating state to 'triggering post processing'")
-            db_active_batch.state_message = "triggering post processing"
-            db.commit()
-            await broadcast_update({"state_message": "triggering post processing", "chat_id": meta["chat_id"]})
-            await asyncio.sleep(0.1)
-            print("✅ State updated")
-            
-            print("\n📝 Step 16: Starting post-processing")
-            try:
-                job_response_list = []
-                print("  Retrieving batch results from OpenAI...")
-                
-                batch_job = client.batches.retrieve(batch_job.id)
-                print(f"  Batch Status: {batch_job.status}")
-                print(f"  Output File ID: {batch_job.output_file_id}")
-
-                if batch_job.error_file_id:
-                    print(f"⚠️ Error file present: {batch_job.error_file_id}")
-                    try:
-                        error_content = client.files.content(batch_job.error_file_id).content
-                        error_file_name = str(BATCH_DIR) + "/batch_" + str(db_batch.id) + "/error_file.jsonl"
-                        os.makedirs(os.path.dirname(error_file_name), exist_ok=True)
-                        with open(error_file_name, 'wb') as file:
-                            file.write(error_content)
-                        print(f"  Error file saved to: {error_file_name}")
-                        with open(error_file_name, 'r') as file:
-                            print("\n  === ERROR FILE CONTENTS ===")
-                            for line in file:
-                                error_obj = json.loads(line.strip())
-                                print(f"  {json.dumps(error_obj, indent=2)}")
-                    except Exception as e:
-                        print(f"  Could not process error file: {str(e)}")
-
-                print("\n  Downloading result file...")
-                result_file_id = batch_job.output_file_id
-                result = client.files.content(result_file_id).content
-                print(f"✅ Result downloaded ({len(result)} bytes)")
-                
-                batch_db = db.query(models.Batch).filter(models.Batch.chat_id == meta["chat_id"]).first()
-                if not batch_db:
-                    print(f"❌ No batch found for chat_id: {meta['chat_id']}")
-                    raise Exception(f"No batch found for chat_id: {meta['chat_id']}")
-                
-                result_file_name = str(BATCH_DIR) + "/batch_" + str(batch_db.id) + "/output_file"
-                os.makedirs(os.path.dirname(result_file_name), exist_ok=True)
-                
-                with open(result_file_name, 'wb') as file:
-                    file.write(result)
-                print(f"✅ Result file saved: {result_file_name}")
-                
-                print("\n  Parsing results...")
-                results = []
-                with open(result_file_name, 'r') as file:
-                    for line in file:
-                        json_object = json.loads(line.strip())
-                        results.append(json_object)
-                print(f"✅ Parsed {len(results)} results")
-
-                print("\n  Creating database records...")
-                for idx, res in enumerate(results):
-                    print(f"\n  Result {idx + 1}/{len(results)}:")
-                    
-                    if res.get("error"):
-                        print(f"    ⚠️ Skipping due to error: {res.get('error')}")
-                        continue
-                        
-                    custom_id = res.get("custom_id")
-                    if not custom_id:
-                        print(f"    ⚠️ Skipping - no custom_id")
-                        continue
-                        
-                    try:
-                        index = int(custom_id.split("-")[1])
-                        if index >= len(original_filenames):
-                            print(f"    ❌ Index {index} out of range")
-                            continue
+                    for chunk in generated_report_stream:
+                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                            generated_report += chunk.choices[0].delta.content
+                            # TODO: change in generation jobs that it has been generated
                             
-                        original_filename = original_filenames[index]
-                        print(f"    File: {original_filename}")
-                        
-                    except (IndexError, ValueError) as e:
-                        print(f"    ❌ Error parsing custom_id: {e}")
-                        continue
-                    
-                    try:
-                        content = res["response"]["body"]["choices"][0]["message"]["content"]
-                        print(f"    Content length: {len(content)} chars")
-                    except (KeyError, IndexError) as e:
-                        print(f"    ❌ Error extracting content: {e}")
-                        continue
-                    
-                    print(f"    Creating BatchItem...")
-                    db_batch_item = models.BatchItem(
-                        batch_id=batch_db.id,
-                        md_report=content
-                    )
-                    db.add(db_batch_item)
-                    db.flush()
-                    db.refresh(db_batch_item)
-                    print(f"    ✅ BatchItem created: {db_batch_item.id}")
-                    
-                    print(f"    Creating Job...")
-                    db_job = models.Jobs(
-                        chat_id=meta["chat_id"],
-                        batch_item_id=db_batch_item.id,
-                        original_file_name=original_filename
-                    )
-                    db.add(db_job)
-                    db.commit()
-                    db.refresh(db_job)
-                    print(f"    ✅ Job created: {db_job.id}")
-                    
-                    async_pp_task = asyncio.create_task(post_processing_async_process(db_job.id, db_batch_item.id, meta["chat_id"]))
-                    async_pp_tasks.append(async_pp_task)
-                    print(f"    ✅ Async task created")
+                            db_gen_job = db.query(models.GeneratingJobs).filter(models.GeneratingJobs.id == target_gen_job["id"]).first()
+                            db_gen_job.state_message = "generated"
+                            db.commit()
+                            target_gen_job["state_message"] = "generated"
+                            # TODO: broad cast the change
+                            broadcast_update({"state_message": "generation-job-update", "chat_id": meta["chat_id"], "gen_job": target_gen_job})
+                            await asyncio.sleep(0.1)
+                            # TODO: store the batch item to the database
+                            db_batch_item = models.BatchItem(
+                                batch_id=db_batch.id,
+                                md_report=generated_report
+                            )
 
-                    job_response_list.append({
+                            db.add(db_batch_item)
+                            db.flush()
+                            db.refresh(db_batch_item)
+                            successfuly_generated_batch_items.append(db_batch_item)
+                            successfuly_generated_filenames.append(successful_files[i].filename)
+
+                except Exception as e:
+                    db_gen_job = db.query(models.GeneratingJobs).filter(models.GeneratingJobs.id == target_gen_job["id"]).first()
+                    db_gen_job.state_message = "failed"
+                    db_gen_job.failure_reason = str(e)
+                    db.commit()
+                    target_gen_job["state_message"] = "failed"
+                    target_gen_job["failure_reason"] = str(e)
+                    broadcast_update({"state_message": "generation-job-update", "chat_id": meta["chat_id"], "gen_job": target_gen_job})
+                    await asyncio.sleep(0.1)
+
+                
+
+
+        db.query(models.GeneratingJobs).filter(models.GeneratingJobs.chat_id == meta["chat_id"]).delete(synchronize_session=False)
+        db_active_batch.state_message = "triggering post processing"
+        db.commit()
+        await broadcast_update({"state_message": "triggering post processing", "chat_id": meta["chat_id"]})
+        await asyncio.sleep(0.1)
+        
+        
+        print("\n📝 Step 16: Starting post-processing")
+        try:
+            job_response_list = []
+            jobs = []
+            for i in range(len(successfuly_generated_batch_items)):
+                db_job = db_job = models.Jobs(
+                    chat_id=meta["chat_id"],
+                    batch_item_id=successfuly_generated_batch_items[i].id,
+                    original_file_name=successfuly_generated_filenames[i]
+                )
+                db.add(db_job)
+                db.commit()
+                db.refresh(db_job)
+                jobs.append(db_job)
+                job_response_list.append({
+                    "id": db_job.id,
+                    "batch_item_id": successfuly_generated_batch_items[i].id,
+                    "original_file_name": db_job.original_file_name,
+                    "state_message": db_job.state_message,
+                    "percentage": db_job.percentage
+                })
+            
+
+            print(f"\n✅ Created {len(job_response_list)} jobs")
+
+            print("\n📝 Step 17: Broadcasting 'post processing' state")
+            db_active_batch.state_message = "post processing"
+            db.commit()
+            await broadcast_update({
+                "state_message": "post processing", 
+                "chat_id": meta["chat_id"], 
+                "job_list": job_response_list
+            })
+            await asyncio.sleep(0.1)
+
+            for i in range(len(successfuly_generated_batch_items)):
+                try:
+                    db_job = jobs[i]
+                    db_batch_item = successfuly_generated_batch_items[i]
+                    db_job.state_message = "Started Parsing"
+                    db_job.percentage = 10
+                    db.commit()
+
+                    job = {
                         "id": db_job.id,
                         "batch_item_id": db_batch_item.id,
                         "original_file_name": db_job.original_file_name,
                         "state_message": db_job.state_message,
                         "percentage": db_job.percentage
-                    })
-                
-                print(f"\n✅ Created {len(job_response_list)} jobs")
+                    }
 
-                print("\n📝 Step 17: Broadcasting 'post processing' state")
-                db_active_batch.state_message = "post processing"
+                    broadcast_update({
+                        "chat_id": meta["chat_id"],
+                        "state_message": "post processing individual",
+                        "job": job
+                    })
+                    await asyncio.sleep(0.1)
+
+
+                    parsed_dict = parse_resume_report(db_batch_item.md_report)
+
+                    db_job.state_message = "Done Parsing"
+                    db_job.percentage = 40
+                    db.commit()
+
+                    job["state_message"] = db_job.state_message
+                    job["percentage"] = db_job.percentage
+
+                    broadcast_update({
+                        "chat_id":  meta["chat_id"],
+                        "state_message": "post processing individual",
+                        "job": job
+                    })
+                    await asyncio.sleep(0.1)
+
+                    db_job.state_message = "Saving"
+                    db_job.percentage = 50
+                    db.commit()
+
+                    job["state_message"] = db_job.state_message
+                    job["percentage"] = db_job.percentage
+
+                    broadcast_update({
+                        "chat_id": meta["chat_id"],
+                        "state_message": "post processing individual",
+                        "job": job
+                    })
+                    await asyncio.sleep(0.1)
+
+                    # Update BatchItem data
+                    db_batch_item.candidate_name = parsed_dict["name"]
+                    db_batch_item.decision = parsed_dict["decision"]
+                    db_batch_item.score = parsed_dict["total_score"]
+                    db_batch_item.summary = parsed_dict["reasoning"]
+                    db.commit()
+
+                    # --- Mark complete ---
+                    db_job.state_message = "Complete"
+                    db_job.percentage = 100
+                    db.commit()
+
+                    job["state_message"] = db_job.state_message
+                    job["percentage"] = db_job.percentage
+
+                    broadcast_update({
+                        "chat_id": meta["chat_id"],
+                        "state_message": "post processing individual",
+                        "job": job
+                    })
+                    await asyncio.sleep(0.1)
+
+                    # Delete job after completion
+                    job_id = db_job.id
+                    db.delete(db_job)
+                    db.commit()
+
+                    broadcast_update({
+                        "chat_id": meta["chat_id"],
+                        "state_message": "post processing individual complete",
+                        "job_id": job_id
+                    })
+                    await asyncio.sleep(0.1)
+
+                except Exception as e:
+                    db_job.state_message = "failed"
+                    db_job.failure_reason = str(e)
+                    db.delete(db_batch_item)
+                    db.commit()
+                    job["state_message"] = db_job.state_message
+                    job["failure_reson"] = str(e)
+                    broadcast_update({
+                        "chat_id": meta["chat_id"],
+                        "state_message": "post processing individual failed",
+                        "job": job
+                    })
+                    await asyncio.sleep(0.1)
+            from sqlalchemy.orm import joinedload
+            batch = db.query(models.Batch).options(joinedload(models.Batch.batch_items)).filter(models.Batch.chat_id == meta["chat_id"]).first()
+            batch_dict = {
+                "id": batch.id,
+                "chat_id": batch.chat_id,
+                "number_of_items": batch.number_of_items,
+                "batch_items": [
+                    {
+                        "id": item.id,
+                        "batch_id": item.batch_id,
+                        "candidate_name": item.candidate_name,
+                        "score": item.score,
+                        "decision": item.decision,
+                        "summary": item.summary
+                    }
+                    for item in batch.batch_items
+                ] if batch.batch_items else [],
+            }
+
+            if not batch.batch_items:
+                db_batch = db.query(models.Batch).filter(models.Batch.chat_id == meta["chat_id"]).first()
+                db.delete(db_batch)
                 db.commit()
-                await broadcast_update({
-                    "state_message": "post processing", 
+                broadcast_update({
                     "chat_id": meta["chat_id"], 
-                    "job_list": job_response_list
+                    "state_message": "batch fail", 
                 })
                 await asyncio.sleep(0.1)
-                print("✅ State broadcast")
-                
-                print("\n📝 Step 18: Waiting for async tasks to complete")
-                
-                
-                return {"detail": "success", "job_list": job_response_list}
-                
-            except Exception as e:
-                print(f"\n❌ POST-PROCESSING EXCEPTION")
-                print(f"Type: {type(e).__name__}")
-                print(f"Message: {str(e)}")
-                tb.print_exc()
-                raise
 
-        else:
-            print("❌ File count mismatch")
-            raise Exception("missing files")
+            else:
+                broadcast_update({
+                    "chat_id": meta["chat_id"], 
+                    "state_message": "batch failed", 
+                    "batch": batch_dict
+                })
+                await asyncio.sleep(0.1)
+            db.delete(db_active_batch)
+            db.commit()
+            return {"detail": "success", "job_list": job_response_list}
+            
+        except Exception as e:
+            print(f"\n❌ POST-PROCESSING EXCEPTION")
+            print(f"Type: {type(e).__name__}")
+            print(f"Message: {str(e)}")
+            tb.print_exc()
+            raise
 
     except Exception as e:
         print(f"\n" + "="*80)

@@ -441,6 +441,12 @@ def generate_resume_report(job_description, resume_text, acceptance_threshold, r
     stream = send_llm_query_stream(content)
     return stream
 
+def generate_resume_report_from_prompt(prompt):
+    content = [
+        {"type": "text", "text": prompt},
+    ]
+    stream = send_llm_query_stream(content)
+    return stream
 
 def construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text):
     metra_Group_Depts = [

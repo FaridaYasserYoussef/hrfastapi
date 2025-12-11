@@ -58,6 +58,7 @@ class Jobs(Base):
     chat_id = Column(Integer, ForeignKey("chats.id"), nullable= True)
     percentage = Column(Integer, default= 0)
     state_message = Column(String, default= "Starting")
+    failure_reason = Column(String, nullable= True)
     original_file_name = Column(String)
 
 
@@ -67,3 +68,23 @@ class ActiveBatchStates(Base):
     id = Column(Integer, primary_key = True, index=True, autoincrement= True)
     chat_id = Column(Integer, ForeignKey("chats.id"))
     state_message = Column(String, default= "uploading")
+
+
+class ValidatingJobs(Base):
+    __tablename__ = "validating_jobs"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    chat_id = Column(Integer, ForeignKey("chats.id"), nullable= True)
+    state_message = Column(String, default= "Validating")
+    failure_reason = Column(String, nullable= True)
+    original_file_name = Column(String)
+
+
+
+class GeneratingJobs(Base):
+    __tablename__ = "generating_jobs"
+    id = Column(Integer, primary_key = True, index=True, autoincrement= True)
+    chat_id = Column(Integer, ForeignKey("chats.id"), nullable= True)
+    state_message = Column(String, default= "Generating")
+    failure_reason = Column(String, nullable= True)
+    original_file_name = Column(String)
+

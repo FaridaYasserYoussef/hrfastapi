@@ -52,6 +52,7 @@ class Batch(BaseModel):
     id: int
     number_of_items: int
     chat_id: int
+    has_fails: bool
     batch_items: List[BatchItem] = []
 
     class Config:

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Float
+from sqlalchemy import Column, Integer, String, ForeignKey, DateTime, Float, Boolean
 from sqlalchemy.orm import relationship
 from database import Base
 from sqlalchemy.sql import func
@@ -35,6 +35,7 @@ class Batch(Base):
     number_of_items = Column(Integer)
     chat_id = Column(Integer, ForeignKey("chats.id"))
     chat = relationship("Chat", back_populates= "batch")
+    has_fails = Column(Boolean, default=False, nullable=False)
     batch_items = relationship("BatchItem", back_populates="batch")
     
 

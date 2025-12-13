@@ -116,6 +116,7 @@ async def send_snapshot(ws: WebSocket):
                 ]
                 batch_state["val_jobs"] = validate_job_response_list
             elif active_batch.state_message == "generating":
+                print("in generating in snapshot")
                 db_generate_jobs =  (
                     db.query(models.GeneratingJobs)
                     .filter(models.GeneratingJobs.chat_id == active_batch.chat_id)
@@ -131,6 +132,7 @@ async def send_snapshot(ws: WebSocket):
                     for gen_j in db_generate_jobs
                 ]
                 batch_state["gen_jobs"] = generate_job_response_list
+                print(batch_state)
             list_of_states.append(batch_state)
 
     await ws.send_json({"type": "snapshot", "data": list_of_states})
@@ -1058,7 +1060,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
             models.ValidatingJobs.chat_id == chat_id
         ).delete(synchronize_session=False)
         
-        db_active_batch.state_message = "generatng"
+        db_active_batch.state_message = "generating"
         db.commit()
         await broadcast_update({
             "state_message": "generating",

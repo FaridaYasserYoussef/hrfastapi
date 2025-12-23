@@ -49,6 +49,7 @@ class BatchItem(Base):
     score = Column(Float, default=0.0)
     decision = Column(String, default= "")
     summary = Column(String, default= "")
+    resume_file_path = Column(String)
     batch = relationship("Batch", back_populates= "batch_items")
 
 

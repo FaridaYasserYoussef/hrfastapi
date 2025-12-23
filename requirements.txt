@@ -98,6 +98,7 @@ Pygments==2.19.2
 PyJWT==2.10.1
 PyMuPDF==1.25.3
 python-dateutil==2.9.0.post0
+python-docx==1.2.0
 python-dotenv==1.1.1
 python-multipart==0.0.20
 python-pptx==1.0.2
@@ -130,7 +131,7 @@ typing-inspection==0.4.1
 typing_extensions==4.14.0
 tzdata==2025.2
 urllib3==2.5.0
-uvicorn[standard]==0.35.0
+uvicorn==0.35.0
 websockets==15.0.1
 wrapt==1.17.3
 xlrd==2.0.2

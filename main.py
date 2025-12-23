@@ -847,17 +847,19 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
     
     try:
         # Create batch record
-        next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
-        print(f"Creating batch with ID: {next_id}, files count: {len(files)}")
-        
-        db_batch = models.Batch(
-            chat_id=chat_id,
-            number_of_items=len(files)
-        )
-        db_batch.id = next_id
-        db.add(db_batch)
-        db.commit()
-        db.refresh(db_batch)
+        db_batch = db.query(models.Batch).filter(models.Batch.chat_id == chat_id).first()
+        if not db_batch:
+            next_id = db.execute(text("SELECT nextval('batches_id_seq')")).scalar()
+            print(f"Creating batch with ID: {next_id}, files count: {len(files)}")
+            
+            db_batch = models.Batch(
+                chat_id=chat_id,
+                number_of_items=len(files)
+            )
+            db_batch.id = next_id
+            db.add(db_batch)
+            db.commit()
+            db.refresh(db_batch)
 
         # Create active batch state
         db_active_batch = models.ActiveBatchStates(
@@ -878,7 +880,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
 
         # Create validation jobs
         print(f"Creating validation jobs for {len(files)} files")
-        allowed_extensions = {"pdf"}
+        allowed_extensions = {"pdf", "docx"}
         file_names = []
         original_filenames = []
         save_paths = []
@@ -951,15 +953,12 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                 
                 if os.path.exists(temp_save_path):
                     # Extract text and validate token count
-                    resume_text = extract_text_from_pdf_stream("data/batches/" + unique_filename)
-                    whole_prompt = construct_report_prompt(
-                        scoring_rubric,
-                        job_description,
-                        acceptance_threshold,
-                        borderline_threshold,
-                        rejection_threshold,
-                        resume_text
-                    )
+                    if original_extension == "pdf":
+                        resume_text = extract_text_from_pdf_stream("data/batches/" + unique_filename)
+                    elif original_extension == "docx":
+                        resume_text = extract_text_from_word("data/batches/" + unique_filename)
+                    
+                    whole_prompt = construct_report_prompt_short(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text)
                     
                     enc = tiktoken.get_encoding("o200k_base")
                     tokens_in_prompt = len(enc.encode(whole_prompt))
@@ -1124,7 +1123,8 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                     # Store batch item
                     db_batch_item = models.BatchItem(
                         batch_id=db_batch.id,
-                        md_report=generated_report
+                        md_report=generated_report,
+                        resume_file_path = save_path
                     )
                     db.add(db_batch_item)
                     db.flush()
@@ -1840,6 +1840,34 @@ async def add_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depe
     
 
     
+@app.post("/generate_batch_item_report")
+async def generate_batch_item_report(request: Request, db : Session = Depends(get_db)):
+    try:
+        data = await request.json()
+        batch_item_id = data["batch_item_id"]
+        chat_id = data["chat_id"]
+        db_chat = db.query(models.Chat).filter(models.Chat.id == chat_id).first()
+        resume_file_path = data["resume_file_path"]
+        if resume_file_path.endswith(".pdf"):
+            resume_text = extract_text_from_pdf_stream(resume_file_path)
+        elif resume_file_path.endswith(".docx") or resume_file_path.endswith(".docm"):
+            resume_text = extract_text_from_word(resume_file_path)
+        else:
+            raise Exception("Invalid format")
+        db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
+        prompt_for_full_generation = prompt_for_longer_reports(db_chat.rubric, db_chat.job_description, db_batch_item.candidate_name, db_batch_item.score, db_batch_item.decision, db_batch_item.summary, resume_text)
+        stream = generate_resume_report_from_prompt(prompt_for_full_generation)
+        generated_md_report = ""
+        for chunk in stream:
+            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                generated_md_report += chunk.choices[0].delta.content
+        db_batch_item.md_report = generated_md_report
+        db.commit()
+        return {"detail": "success", "md_report": generated_md_report}
+    except Exception as e:
+        return {"detail" : "fail", "message": str(e)}
+    
+
 
 @app.post("/generate_rubric")
 async def generate_rubric(payload: schemas.GenerateRubricRequest, db : Session = Depends(get_db)):
@@ -2127,6 +2155,7 @@ async def create_chat(chat: schemas.ChatCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(db_chat)
     return db_chat
+
 
 
 @app.post("/edit_chat_job_description", response_model= schemas.Chat)

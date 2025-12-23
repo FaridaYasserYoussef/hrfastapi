@@ -10,11 +10,37 @@ import mimetypes
 from pathlib import Path
 import json
 import re
+from docx import Document
+
 def encode_image_to_data_url_stream(image_path):
     mime_type, _ = mimetypes.guess_type(image_path)
     with open(image_path, "rb") as img_file:
         b64_encoded = base64.b64encode(img_file.read()).decode("utf-8")
     return f"data:{mime_type};base64,{b64_encoded}"
+
+def extract_text_from_word(file_path):
+    try:
+        doc = Document(file_path)
+        text = ""
+
+        # Extract paragraph text
+        for para in doc.paragraphs:
+            if para.text:
+                text += para.text + "\n"
+
+        # (Optional but recommended) Extract table text
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    if cell.text:
+                        text += cell.text + "\n"
+
+        return text.strip()
+
+    except Exception as e:
+        print(f"Error extracting text from Word document: {e}")
+        return f"Error: Could not extract text from Word document. {e}"
+    
 def extract_text_from_pdf_stream(file_path):
     try:
         doc = fitz.open(file_path)
@@ -543,6 +569,186 @@ def construct_report_prompt(scoring_rubric, job_description, acceptance_threshol
     """
     return SYS_HR
 
+def construct_report_prompt_short(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text):
+    SYS_HR = f"""
+    You are an HR talent-screener. First read the job description (JD) and the scoring rubric provided. Then read a candidate CV (plain text).
+
+    Scoring rubric:
+    {scoring_rubric}
+    Job Description:
+    {job_description}
+
+    Task:
+
+    Sum to a Total /100.
+    Interpretation bands:
+    • ≥ {acceptance_threshold} pts → Accept (invite to final interview)
+    • = {borderline_threshold} pts → Borderline (hold for second look / consider related sales roles)
+    • < {rejection_threshold} pts → Reject
+
+    OUTPUT REQUIREMENTS — Follow this structure EXACTLY in plain markdown (no ```markdown``` fencing):
+
+    - A **Name** line in the exact format:
+      `Name: <Candidate Name>`
+
+    - A horizontal line separator: `---`
+
+    - A section with the header:
+      `### Decision`
+      Followed by a single bolded word on its own line, which MUST be **exactly one** of:
+      **Accept**
+      **Reject**
+      **Borderline**
+      (No extra words inside the bold markers.)
+
+    - A horizontal line separator: `---`
+
+    - A section with the header:
+    `### Score`
+    Output a single line in the exact format:
+    `Total Score: <integer>/100`
+
+    Scoring rules:
+    • Each rubric criterion MUST be scored independently and capped at its own maximum point value as defined in the rubric.
+    • Points MUST NOT be transferred, reweighted, or compensated across criteria.
+    • Granting partial scores in criterions that are not fully met is allowed
+    • Do not infer or assume missing information.
+    • The final score MUST be an integer between 0 and 100.
+
+
+    - A section with the header:
+      `### Reasoning`
+      A concise bullet list of reasoning points.
+
+    - A horizontal line separator: `---`
+
+    Additional Rules:
+    • Be terse yet clear.  
+    • Do not hallucinate information absent from the CV.  
+    • Strictly follow the above structure — do not add extra sections, formatting styles, or deviate from headers.  
+    • Ensure that the **Decision** field strictly uses one of the three allowed values.
+
+    Resume text:
+    {resume_text}
+    """
+    return SYS_HR
+
+
+def prompt_for_longer_reports(
+    scoring_rubric,
+    job_description,
+    candidate_name,
+    total_score,
+    decision,
+    reasoning,
+    resume_text):
+    metra_Group_Depts = [
+        "Sales",
+        "Marketing",
+        "Business Development",
+        "Customer Support",
+        "Technical Support",
+        "IT",
+        "Software Development",
+        "Product Management",
+        "Human Resources",
+        "Finance",
+        "Accounting",
+        "Procurement",
+        "Logistics",
+        "Supply Chain",
+        "Operations",
+        "Legal",
+        "Quality Assurance",
+        "Research & Development",
+        "Training & Development",
+        "Public Relations"
+    ]
+    SYS_HR = f"""
+    You are an HR talent-screener. First read the job description (JD) and the scoring rubric provided. Then read a candidate CV (plain text).
+    You are GIVEN the final decision and total score.
+    These values are authoritative and MUST NOT be changed.
+
+    Scoring rubric:
+    {scoring_rubric}
+    Job Description:
+    {job_description}
+
+    Task:
+
+    Extract the candidate’s evidence relevant to each criterion. Quote short phrases in “” and add line numbers if available.
+
+    Assign a 0-to-full-marks score per criterion following the rubric. Show a table.
+    
+    Generate ONLY the missing sections of the report.
+    You must ensure **numerical and logical consistency** across all sections.
+
+    Rules for consistency:
+    • All per-criterion scores MUST sum exactly to {total_score}  
+    • The Score Table total MUST equal {total_score}  
+    • Evidence justification MUST align with the assigned scores  
+    • Do NOT introduce alternative totals or ranges  
+
+
+    OUTPUT REQUIREMENTS — Follow this structure EXACTLY in plain markdown (no ```markdown``` fencing):
+
+    - A **Name** line in the exact format:
+      `Name: {candidate_name}`
+
+    - A section with the header:
+      `### Evidence Extraction Per Criterion`
+      Followed by a markdown table with these exact columns:
+      `[Area | Evidence | Quotations (w/ line or context) | Score (Partial/Full)]`
+
+    - A section with the header:
+      `### Score Table`
+      Followed by a markdown table with these exact columns:
+      `[Area | Weight | Score]`
+      The last row **must** contain the total, formatted exactly as:
+      `| **Total** | **100** | **{total_score}** |`
+
+    - A horizontal line separator: `---`
+
+    - A section with the header:
+      `### Decision`
+      **{decision}**
+
+    - A horizontal line separator: `---`
+
+    - A section with the header:
+      `### Reasoning`
+        {reasoning}
+    - A horizontal line separator: `---`
+
+    - A section with the header:
+      `### Alternative Fit Suggestions`
+      A bullet list of suggested departments from {metra_Group_Depts}, or `*(None: Accept)*` if the decison is accept.
+
+    - A horizontal line separator: `---`
+
+    Additional Rules:
+    • Be terse yet clear.  
+    • Do not hallucinate information absent from the CV.  
+    • Strictly follow the above structure — do not add extra sections, formatting styles, or deviate from headers.  
+
+    Resume text:
+    {resume_text}
+
+    ---
+
+    STRICT RULES (Violations invalidate the output):
+
+    • Do NOT add or remove sections  
+    • Do NOT change the Decision, Name, Reasoning, or Total Score  
+    • Do NOT recompute scores independently  
+    • Horizontal separators (`---`) MUST appear between ALL sections 
+    """
+    return SYS_HR
+
+
+
+
+
 
 def is_a_follow_up_question(query):
     prompt = """ You are a classifier. Decide if the user's new question depends on the prior conversation or not.
@@ -753,18 +959,54 @@ def get_batch_status_helper(batch_job_id):
 
 
 
+# def parse_resume_report(markdown_text):
+#     # Extract Name
+#     name_match = re.search(r"Name:\s*(.+)", markdown_text)
+#     name = name_match.group(1).strip() if name_match else None
+
+#     # Extract Total Score (from Score Table)
+#     total_score_match = re.search(
+#         r"\|\s*\*\*Total\*\*\s*\|\s*\*\*100\*\*\s*\|\s*\*\*(\d+(?:\.\d+)?)\*\*\s*\|",
+#         markdown_text
+#     )
+#     total_score = float(total_score_match.group(1)) if total_score_match else None
+
+#     # Extract Decision (from Decision section)
+#     decision_match = re.search(
+#         r"### Decision\s*\n\s*\*\*(.+?)\*\*",
+#         markdown_text,
+#         flags=re.DOTALL
+#     )
+#     decision = decision_match.group(1).strip() if decision_match else None
+
+#     # Extract Reasoning (from Reasoning section)
+#     reasoning_match = re.search(
+#         r"### Reasoning\s*\n(.+?)(?=\n---|\Z)",
+#         markdown_text,
+#         flags=re.DOTALL
+#     )
+#     reasoning_text = reasoning_match.group(1).strip() if reasoning_match else None
+
+#     return {
+#         "name": name,
+#         "total_score": total_score,
+#         "decision": decision,
+#         "reasoning": reasoning_text
+#     }
+
+
 def parse_resume_report(markdown_text):
     # Extract Name
     name_match = re.search(r"Name:\s*(.+)", markdown_text)
     name = name_match.group(1).strip() if name_match else None
-
-    # Extract Total Score (from Score Table)
+    
+    # Extract Total Score (updated to match prompt format)
     total_score_match = re.search(
-        r"\|\s*\*\*Total\*\*\s*\|\s*\*\*100\*\*\s*\|\s*\*\*(\d+(?:\.\d+)?)\*\*\s*\|",
+        r"Total Score:\s*(\d+)/100",
         markdown_text
     )
     total_score = float(total_score_match.group(1)) if total_score_match else None
-
+    
     # Extract Decision (from Decision section)
     decision_match = re.search(
         r"### Decision\s*\n\s*\*\*(.+?)\*\*",
@@ -772,7 +1014,7 @@ def parse_resume_report(markdown_text):
         flags=re.DOTALL
     )
     decision = decision_match.group(1).strip() if decision_match else None
-
+    
     # Extract Reasoning (from Reasoning section)
     reasoning_match = re.search(
         r"### Reasoning\s*\n(.+?)(?=\n---|\Z)",
@@ -780,7 +1022,7 @@ def parse_resume_report(markdown_text):
         flags=re.DOTALL
     )
     reasoning_text = reasoning_match.group(1).strip() if reasoning_match else None
-
+    
     return {
         "name": name,
         "total_score": total_score,

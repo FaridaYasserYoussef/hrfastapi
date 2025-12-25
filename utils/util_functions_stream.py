@@ -471,8 +471,23 @@ def generate_resume_report_from_prompt(prompt):
     content = [
         {"type": "text", "text": prompt},
     ]
-    stream = send_llm_query_stream(content)
-    return stream
+
+    client = OpenAI()
+    completion = client.chat.completions.create(
+        model= "gpt-4.1-mini",
+        messages= [
+            {
+          "role": "user",
+          "content": content
+        }
+        ],
+    )
+    usage = completion.usage
+    prompt_tokens = usage.prompt_tokens
+    completion_tokens = usage.completion_tokens
+    response = completion.choices[0].message.content
+    total_tokens = usage.total_tokens
+    return response, total_tokens
 
 def construct_report_prompt(scoring_rubric, job_description, acceptance_threshold, borderline_threshold, rejection_threshold, resume_text):
     metra_Group_Depts = [
@@ -627,6 +642,8 @@ def construct_report_prompt_short(scoring_rubric, job_description, acceptance_th
     • Do not hallucinate information absent from the CV.  
     • Strictly follow the above structure — do not add extra sections, formatting styles, or deviate from headers.  
     • Ensure that the **Decision** field strictly uses one of the three allowed values.
+    • All scores must be whole integers written as numeric digits only (e.g., 0, 1, 5). Integers written in words (e.g., “Fifty Five”, “five”, “ten”) are NOT allowed. No decimals, fractions, ranges, or percentages.
+
 
     Resume text:
     {resume_text}

@@ -45,10 +45,12 @@ class BatchItem(Base):
     id = Column(Integer, primary_key = True, index=True, autoincrement= True)
     batch_id = Column(Integer, ForeignKey("batches.id"))
     md_report = Column(String, default= "")
+    md_report_short = Column(String, default= "")
     candidate_name = Column(String, default= "")
     score = Column(Float, default=0.0)
     decision = Column(String, default= "")
     summary = Column(String, default= "")
+    tokens = Column(Integer, default = 0)
     resume_file_path = Column(String)
     batch = relationship("Batch", back_populates= "batch_items")
 

@@ -30,6 +30,7 @@ import pandas as pd
 import zipfile
 from pprint import pprint
 import traceback as tb
+from typing import Set, Dict
 
 
 
@@ -39,9 +40,19 @@ UPLOAD_DIR = Path(__file__).resolve().parents[0] / "data/uploads"
 BATCH_DIR = Path(__file__).resolve().parents[0] / "data/batches"
 
 
-clients = set()
-client_info = {}
+# clients = set()
+# client_info = {}
+# clients_lock = asyncio.Lock()
+clients: Set[WebSocket] = set()
+client_info: Dict[WebSocket, 'ClientInfo'] = {}
 clients_lock = asyncio.Lock()
+
+# class ClientInfo:
+#     def __init__(self):
+#         self.snapshot_in_progress = True
+#         self.queue = asyncio.Queue()
+#         self.lock = asyncio.Lock()  # per-client lock
+
 
 
 class ClientInfo:
@@ -49,6 +60,24 @@ class ClientInfo:
         self.snapshot_in_progress = True
         self.queue = asyncio.Queue()
         self.lock = asyncio.Lock()  # per-client lock
+        self.last_ping = asyncio.get_event_loop().time()
+        self.connection_active = True
+
+# @app.websocket("/ws/updates")
+# async def websocket_endpoint(ws: WebSocket):
+#     await ws.accept()
+#     client_info[ws] = ClientInfo()
+#     async with clients_lock:
+#         clients.add(ws)
+#     asyncio.create_task(send_snapshot(ws))
+#     try:
+#         while True:
+#             message = await ws.receive_text()
+#             print("Received from client:", message)
+#     except WebSocketDisconnect:
+#         async with clients_lock:
+#             clients.discard(ws)
+#         client_info.pop(ws, None)
 
 
 @app.websocket("/ws/updates")
@@ -57,96 +86,257 @@ async def websocket_endpoint(ws: WebSocket):
     client_info[ws] = ClientInfo()
     async with clients_lock:
         clients.add(ws)
-    asyncio.create_task(send_snapshot(ws))
+    # Start snapshot in background
+    snapshot_task = asyncio.create_task(send_snapshot(ws))
+    
+    # Start heartbeat
+    heartbeat_task = asyncio.create_task(heartbeat_monitor(ws))
     try:
         while True:
-            message = await ws.receive_text()
-            print("Received from client:", message)
+            try:
+                # Set a timeout for receiving messages
+                message = await asyncio.wait_for(ws.receive_text(), timeout=30.0)
+                
+                if message == "pong":
+                    info = client_info.get(ws)
+                    if info:
+                        info.last_ping = asyncio.get_event_loop().time()
+                    continue
+                    
+                print(f"Received from client: {message}")
+                
+            except asyncio.TimeoutError:
+                # No message received in 30 seconds, but that's okay
+                # Heartbeat will handle disconnection detection
+                continue
+                
     except WebSocketDisconnect:
+        print("Client disconnected normally")
+    except Exception as e:
+        print(f"WebSocket error: {e}")
+        tb.print_exc()
+    finally:
+        # Cleanup
+        snapshot_task.cancel()
+        heartbeat_task.cancel()
+        
         async with clients_lock:
             clients.discard(ws)
         client_info.pop(ws, None)
+        
+        try:
+            await ws.close()
+        except:
+            pass
+        
+        print("Client cleanup complete")
+
+async def heartbeat_monitor(ws: WebSocket):
+    """Send periodic pings and detect disconnection"""
+    info = client_info.get(ws)
+    if not info:
+        return
+        
+    try:
+        while True:
+            await asyncio.sleep(15)  # Ping every 15 seconds
+            
+            # Check if last pong was too long ago
+            time_since_pong = asyncio.get_event_loop().time() - info.last_ping
+            if time_since_pong > 60:  # No pong in 60 seconds
+                print(f"Client timeout - no pong in {time_since_pong}s")
+                info.connection_active = False
+                break
+            
+            try:
+                await ws.send_json({"type": "ping"})
+            except Exception as e:
+                print(f"Heartbeat send failed: {e}")
+                info.connection_active = False
+                break
+                
+    except asyncio.CancelledError:
+        pass
+
+
+
+
+
+# async def send_snapshot(ws: WebSocket):
+#     info: ClientInfo = client_info[ws]
+#     with SessionLocal() as db:
+#         db_active_batches = db.query(models.ActiveBatchStates).all()
+#         list_of_states = []
+
+#         for active_batch in db_active_batches:
+#             batch_state = {
+#                 "chat_id": active_batch.chat_id,
+#                 "state_message": active_batch.state_message,
+#             }
+
+#             if active_batch.state_message == "post processing":
+#                 db_jobs = (
+#                     db.query(models.Jobs)
+#                     .filter(models.Jobs.chat_id == active_batch.chat_id)
+#                     .all()
+#                 )
+#                 job_response_list = [
+#                     {
+#                         "id": j.id,
+#                         "batch_item_id": j.batch_item_id,
+#                         "original_file_name": j.original_file_name,
+#                         "state_message": j.state_message,
+#                         "percentage": j.percentage,
+#                         "failure_reason": j.failure_reason if j.state_message == "failed" else None
+#                     }
+#                     for j in db_jobs
+#                 ]
+#                 batch_state["jobs"] = job_response_list
+#             elif active_batch.state_message == "validating":
+#                 db_validate_jobs =  (
+#                     db.query(models.ValidatingJobs)
+#                     .filter(models.ValidatingJobs.chat_id == active_batch.chat_id)
+#                     .all()
+#                 )
+#                 validate_job_response_list = [
+#                     {
+#                         "id": val_j.id,
+#                         "original_file_name": val_j.original_file_name,
+#                         "state_message": val_j.state_message,
+#                         "failure_reason": val_j.failure_reason if val_j.state_message == "failed" else None
+
+#                     }
+#                     for val_j in db_validate_jobs
+#                 ]
+#                 batch_state["val_jobs"] = validate_job_response_list
+#             elif active_batch.state_message == "generating":
+#                 print("in generating in snapshot")
+#                 db_generate_jobs =  (
+#                     db.query(models.GeneratingJobs)
+#                     .filter(models.GeneratingJobs.chat_id == active_batch.chat_id)
+#                     .all()
+#                 )
+#                 generate_job_response_list = [
+#                     {
+#                     "id": gen_j.id,
+#                     "original_file_name": gen_j.original_file_name,
+#                     "state_message": gen_j.state_message,
+#                     "failure_reason": gen_j.failure_reason if gen_j.state_message == "failed" else None
+#                     }
+#                     for gen_j in db_generate_jobs
+#                 ]
+#                 batch_state["gen_jobs"] = generate_job_response_list
+#                 print(batch_state)
+#             list_of_states.append(batch_state)
+
+#     await ws.send_json({"type": "snapshot", "data": list_of_states})
+
+#     # make snapshot completion + queue draining atomic
+#     async with info.lock:
+#         info.snapshot_in_progress = False
+#         list_of_updates = []
+#         while not info.queue.empty():
+#             update = await info.queue.get()
+#             list_of_updates.append(update)
+#         if list_of_updates:
+#             await ws.send_json({"type": "update", "data": list_of_updates})
+#             print("Client caught up with all updates")
 
 
 async def send_snapshot(ws: WebSocket):
-    info: ClientInfo = client_info[ws]
-    with SessionLocal() as db:
-        db_active_batches = db.query(models.ActiveBatchStates).all()
-        list_of_states = []
+    """Send initial snapshot with improved error handling"""
+    info: ClientInfo = client_info.get(ws)
+    if not info:
+        return
+        
+    try:
+        with SessionLocal() as db:
+            db_active_batches = db.query(models.ActiveBatchStates).all()
+            list_of_states = []
 
-        for active_batch in db_active_batches:
-            batch_state = {
-                "chat_id": active_batch.chat_id,
-                "state_message": active_batch.state_message,
-            }
+            for active_batch in db_active_batches:
+                batch_state = {
+                    "chat_id": active_batch.chat_id,
+                    "state_message": active_batch.state_message,
+                }
 
-            if active_batch.state_message == "post processing":
-                db_jobs = (
-                    db.query(models.Jobs)
-                    .filter(models.Jobs.chat_id == active_batch.chat_id)
-                    .all()
-                )
-                job_response_list = [
-                    {
-                        "id": j.id,
-                        "batch_item_id": j.batch_item_id,
-                        "original_file_name": j.original_file_name,
-                        "state_message": j.state_message,
-                        "percentage": j.percentage,
-                        "failure_reason": j.failure_reason if j.state_message == "failed" else None
-                    }
-                    for j in db_jobs
-                ]
-                batch_state["jobs"] = job_response_list
-            elif active_batch.state_message == "validating":
-                db_validate_jobs =  (
-                    db.query(models.ValidatingJobs)
-                    .filter(models.ValidatingJobs.chat_id == active_batch.chat_id)
-                    .all()
-                )
-                validate_job_response_list = [
-                    {
-                        "id": val_j.id,
-                        "original_file_name": val_j.original_file_name,
-                        "state_message": val_j.state_message,
-                        "failure_reason": val_j.failure_reason if val_j.state_message == "failed" else None
+                if active_batch.state_message == "post processing":
+                    db_jobs = (
+                        db.query(models.Jobs)
+                        .filter(models.Jobs.chat_id == active_batch.chat_id)
+                        .all()
+                    )
+                    job_response_list = [
+                        {
+                            "id": j.id,
+                            "batch_item_id": j.batch_item_id,
+                            "original_file_name": j.original_file_name,
+                            "state_message": j.state_message,
+                            "percentage": j.percentage,
+                            "failure_reason": j.failure_reason if j.state_message == "failed" else None
+                        }
+                        for j in db_jobs
+                    ]
+                    batch_state["jobs"] = job_response_list
+                    
+                elif active_batch.state_message == "validating":
+                    db_validate_jobs = (
+                        db.query(models.ValidatingJobs)
+                        .filter(models.ValidatingJobs.chat_id == active_batch.chat_id)
+                        .all()
+                    )
+                    validate_job_response_list = [
+                        {
+                            "id": val_j.id,
+                            "original_file_name": val_j.original_file_name,
+                            "state_message": val_j.state_message,
+                            "failure_reason": val_j.failure_reason if val_j.state_message == "failed" else None
+                        }
+                        for val_j in db_validate_jobs
+                    ]
+                    batch_state["val_jobs"] = validate_job_response_list
+                    
+                elif active_batch.state_message == "generating":
+                    db_generate_jobs = (
+                        db.query(models.GeneratingJobs)
+                        .filter(models.GeneratingJobs.chat_id == active_batch.chat_id)
+                        .all()
+                    )
+                    generate_job_response_list = [
+                        {
+                            "id": gen_j.id,
+                            "original_file_name": gen_j.original_file_name,
+                            "state_message": gen_j.state_message,
+                            "failure_reason": gen_j.failure_reason if gen_j.state_message == "failed" else None
+                        }
+                        for gen_j in db_generate_jobs
+                    ]
+                    batch_state["gen_jobs"] = generate_job_response_list
+                    
+                list_of_states.append(batch_state)
 
-                    }
-                    for val_j in db_validate_jobs
-                ]
-                batch_state["val_jobs"] = validate_job_response_list
-            elif active_batch.state_message == "generating":
-                print("in generating in snapshot")
-                db_generate_jobs =  (
-                    db.query(models.GeneratingJobs)
-                    .filter(models.GeneratingJobs.chat_id == active_batch.chat_id)
-                    .all()
-                )
-                generate_job_response_list = [
-                    {
-                    "id": gen_j.id,
-                    "original_file_name": gen_j.original_file_name,
-                    "state_message": gen_j.state_message,
-                    "failure_reason": gen_j.failure_reason if gen_j.state_message == "failed" else None
-                    }
-                    for gen_j in db_generate_jobs
-                ]
-                batch_state["gen_jobs"] = generate_job_response_list
-                print(batch_state)
-            list_of_states.append(batch_state)
+        # Send snapshot
+        await ws.send_json({"type": "snapshot", "data": list_of_states})
+        print("Snapshot sent successfully")
 
-    await ws.send_json({"type": "snapshot", "data": list_of_states})
+        # Atomically mark snapshot complete and drain queue
+        async with info.lock:
+            info.snapshot_in_progress = False
+            
+            # Drain queued updates
+            queued_updates = []
+            while not info.queue.empty():
+                update = await info.queue.get()
+                queued_updates.append(update)
+            
+            if queued_updates:
+                await ws.send_json({"type": "update", "data": queued_updates})
+                print(f"Sent {len(queued_updates)} queued updates")
+                
+    except Exception as e:
+        print(f"Error sending snapshot: {e}")
+        tb.print_exc()
 
-    # make snapshot completion + queue draining atomic
-    async with info.lock:
-        info.snapshot_in_progress = False
-        list_of_updates = []
-        while not info.queue.empty():
-            update = await info.queue.get()
-            list_of_updates.append(update)
-        if list_of_updates:
-            await ws.send_json({"type": "update", "data": list_of_updates})
-            print("Client caught up with all updates")
 
 
 async def broadcast_update(update: dict):
@@ -176,6 +366,72 @@ async def broadcast_update(update: dict):
             async with clients_lock:
                 clients.discard(ws)
             client_info.pop(ws, None)
+
+
+async def broadcast_update(update: dict):
+    """Broadcast update with improved error handling and deduplication"""
+    chat_id = update.get("chat_id")
+    
+    async with clients_lock:
+        current_clients = list(clients)
+
+    failed_clients = []
+    
+    for ws in current_clients:
+        info = client_info.get(ws)
+        if not info or not info.connection_active:
+            failed_clients.append(ws)
+            continue
+
+        try:
+            async with info.lock:
+                if info.snapshot_in_progress:
+                    # Deduplicate queued updates for same chat_id
+                    new_queue = asyncio.Queue()
+                    found_duplicate = False
+                    
+                    while not info.queue.empty():
+                        queued_update = await info.queue.get()
+                        
+                        # Keep only latest update per chat_id + state_message combo
+                        if (queued_update.get("chat_id") == chat_id and 
+                            queued_update.get("state_message") == update.get("state_message")):
+                            found_duplicate = True
+                            continue
+                            
+                        await new_queue.put(queued_update)
+                    
+                    info.queue = new_queue
+                    await info.queue.put(update)
+                    
+                    if not found_duplicate:
+                        print(f"Queued update for chat {chat_id} (snapshot in progress)")
+                else:
+                    # Send immediately with timeout
+                    await asyncio.wait_for(
+                        ws.send_json({"type": "update", "data": [update]}),
+                        timeout=5.0
+                    )
+                    
+        except asyncio.TimeoutError:
+            print(f"Timeout sending to client, marking for removal")
+            failed_clients.append(ws)
+            info.connection_active = False
+            
+        except Exception as e:
+            print(f"Error broadcasting to client: {e}")
+            failed_clients.append(ws)
+
+    # Clean up failed clients
+    if failed_clients:
+        async with clients_lock:
+            for ws in failed_clients:
+                clients.discard(ws)
+                client_info.pop(ws, None)
+                try:
+                    await ws.close()
+                except:
+                    pass            
 
 # @app.websocket("/ws/updates")
 # async def websocket_endpoint(ws: WebSocket):
@@ -968,7 +1224,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         os.remove(temp_save_path)
                     
                     # Check token limit
-                    if tokens_in_prompt > 32768:
+                    if tokens_in_prompt > 128000:
                         print(f"WARNING: Resume too long for {file.filename}: {tokens_in_prompt} tokens")
                         db_val_job = db.query(models.ValidatingJobs).filter(
                             models.ValidatingJobs.id == target_job["id"]
@@ -1094,14 +1350,9 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                 original_filenames.append(successful_files[i].filename)
                 
                 # Generate report
-                generated_report_stream = generate_resume_report_from_prompt(passed_prompts[i])
-                generated_report = ""
+                response_summary, total_tokens = generate_resume_report_from_prompt(passed_prompts[i])
                 target_gen_job = file_names_for_generation[i]
-                
                 try:
-                    for chunk in generated_report_stream:
-                        if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                            generated_report += chunk.choices[0].delta.content
                     
                     print(f"Report generated for {successful_files[i].filename}")
                     
@@ -1123,8 +1374,9 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                     # Store batch item
                     db_batch_item = models.BatchItem(
                         batch_id=db_batch.id,
-                        md_report=generated_report,
-                        resume_file_path = save_path
+                        md_report_short=response_summary,
+                        resume_file_path = save_path,
+                        tokens = total_tokens
                     )
                     db.add(db_batch_item)
                     db.flush()
@@ -1225,7 +1477,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                     })
                     await asyncio.sleep(0.1)
 
-                    parsed_dict = parse_resume_report(db_batch_item.md_report)
+                    parsed_dict = parse_resume_report(db_batch_item.md_report_short)
 
                     db_job.state_message = "Done Parsing"
                     db_job.percentage = 40
@@ -1328,8 +1580,11 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
                         "batch_id": item.batch_id,
                         "candidate_name": item.candidate_name,
                         "score": item.score,
+                        "tokens": item.tokens,
+                        "resume_file_path": item.resume_file_path,
                         "decision": item.decision,
-                        "summary": item.summary
+                        "summary": item.summary,
+                        "md_report": item.md_report
                     }
                     for item in batch.batch_items
                 ] if batch.batch_items else [],
@@ -1856,15 +2111,14 @@ async def generate_batch_item_report(request: Request, db : Session = Depends(ge
             raise Exception("Invalid format")
         db_batch_item = db.query(models.BatchItem).filter(models.BatchItem.id == batch_item_id).first()
         prompt_for_full_generation = prompt_for_longer_reports(db_chat.rubric, db_chat.job_description, db_batch_item.candidate_name, db_batch_item.score, db_batch_item.decision, db_batch_item.summary, resume_text)
-        stream = generate_resume_report_from_prompt(prompt_for_full_generation)
-        generated_md_report = ""
-        for chunk in stream:
-            if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
-                generated_md_report += chunk.choices[0].delta.content
-        db_batch_item.md_report = generated_md_report
+        response, total_tokens = generate_resume_report_from_prompt(prompt_for_full_generation)
+        db_batch_item.md_report = response
+        new_total_tokens = db_batch_item.tokens + total_tokens
+        db_batch_item.tokens = db_batch_item.tokens + total_tokens
         db.commit()
-        return {"detail": "success", "md_report": generated_md_report}
+        return {"detail": "success", "md_report": response, "new_total_tokens": new_total_tokens}
     except Exception as e:
+        print( str(e))
         return {"detail" : "fail", "message": str(e)}
     
 

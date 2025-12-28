@@ -339,33 +339,33 @@ async def send_snapshot(ws: WebSocket):
 
 
 
-async def broadcast_update(update: dict):
-    chat_id = update.get("chat_id")
-    async with clients_lock:
-        current_clients = list(clients)
+# async def broadcast_update(update: dict):
+#     chat_id = update.get("chat_id")
+#     async with clients_lock:
+#         current_clients = list(clients)
 
-    for ws in current_clients:
-        info = client_info.get(ws)
-        if not info:
-            continue
+#     for ws in current_clients:
+#         info = client_info.get(ws)
+#         if not info:
+#             continue
 
-        try:
-            async with info.lock:
-                if info.snapshot_in_progress:
-                    new_queue = asyncio.Queue()
-                    while not info.queue.empty():
-                        queued_update = await info.queue.get()
-                        if queued_update.get("chat_id") != chat_id:
-                            await new_queue.put(queued_update)
-                    info.queue = new_queue
-                    await info.queue.put(update)
-                else:
-                    await ws.send_json({"type": "update", "data": [update]})
+#         try:
+#             async with info.lock:
+#                 if info.snapshot_in_progress:
+#                     new_queue = asyncio.Queue()
+#                     while not info.queue.empty():
+#                         queued_update = await info.queue.get()
+#                         if queued_update.get("chat_id") != chat_id:
+#                             await new_queue.put(queued_update)
+#                     info.queue = new_queue
+#                     await info.queue.put(update)
+#                 else:
+#                     await ws.send_json({"type": "update", "data": [update]})
 
-        except Exception:
-            async with clients_lock:
-                clients.discard(ws)
-            client_info.pop(ws, None)
+#         except Exception:
+#             async with clients_lock:
+#                 clients.discard(ws)
+#             client_info.pop(ws, None)
 
 
 async def broadcast_update(update: dict):

@@ -1129,7 +1129,7 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
         await broadcast_update({"state_message": "uploaded", "chat_id": chat_id})
         await asyncio.sleep(2)
 
-        db_active_batch.state_message = "triggering generation"
+        db_active_batch.state_message = "triggering validation"
         db.commit()
         await broadcast_update({"state_message": "triggering validation", "chat_id": chat_id})
         await asyncio.sleep(0.1)

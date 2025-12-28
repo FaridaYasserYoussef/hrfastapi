@@ -1338,6 +1338,9 @@ async def batch_upload(files: list[UploadFile] = File(...), metadata: str = Form
             save_path = str(BATCH_DIR) + "/" + "batch_" + str(db_batch.id) + "/" + file_names[i]
             
             try:
+                # Reset file pointer to beginning
+                await successful_files[i].seek(0)  # ← Add this line!
+
                 # Save file
                 with open(save_path, "wb") as buffer:
                     shutil.copyfileobj(successful_files[i].file, buffer)

@@ -370,90 +370,6 @@ def generate_rubric_based_on_jd_no_stream(job_description):
     resp = send_llm_query(content)
     return resp
 
-# def generate_resume_report(job_description, resume_text, acceptance_threshold, rejection_threshold, borderline_threshold, scoring_rubric):
-#     metra_Group_Depts = [
-#     "Sales",
-#     "Marketing",
-#     "Business Development",
-#     "Customer Support",
-#     "Technical Support",
-#     "IT",
-#     "Software Development",
-#     "Product Management",
-#     "Human Resources",
-#     "Finance",
-#     "Accounting",
-#     "Procurement",
-#     "Logistics",
-#     "Supply Chain",
-#     "Operations",
-#     "Legal",
-#     "Quality Assurance",
-#     "Research & Development",
-#     "Training & Development",
-#     "Public Relations"
-#     ]
-
-#     # "scores": {{ "experience": …, "kpis": …, … }},
-#     #         "total": …,
-#     #         "decision": "Accept|Borderline|Reject",
-#     #         "reasoning": "...",
-#     #         "alt_fit_suggestions": ["Dept A", "Dept B"]  // empty if Accept
-#     SYS_HR=f"""
-#             You are an HR talent-screener. First read the job description (JD) and the scoring rubric provided. Then read a candidate CV (plain text).
-
-#             Scoring rubric:
-#             {scoring_rubric}
-#             Job Description:
-#             {job_description}
-#             Task:
-
-#             Extract the candidate’s evidence relevant to each criterion. Quote short phrases in “” and add line numbers if available.
-
-#             Assign a 0-to-full-marks score per criterion following the rubric. Show a table.
-
-#             Sum to a Total /100.
-#             Interpretation bands
-#             • ≥ {acceptance_threshold} pts → Accept (invite to final interview)
-
-#             • = {borderline_threshold} pts → Borderline (hold for second look / consider related sales roles)
-
-#             • < {rejection_threshold} pts → Reject — but still note any alternative-fit departments.based on the other company Departments given by {metra_Group_Depts}
-
-#            Output in an organized markdown format including the following points. do not enclose the markdown with ```markdown ``` just plain markdown
-           
-            
-#             "Name" : "Candidate Name",
-#             "Age":extracted from CV,
-#             "Current Position": "Current Job Title",
-#             "Current Company": "Current Employer",
-#              The structure is as follows:
-#              - give the "Evidence Extraction Per Criterion" as a table in (A header befor it with "Evidence Extraction Per Criterion" )
-#              with the following columns : [Area	Evidence,	Quotations (w/ line or context), 	Score (Partial/Full)]
-#             - give the score as a table with the following columns: [Area,	Weight,	Score] (A header before it with "Score Table")
-#             - give the decision (A header before it with Decision)
-#             - give the Reasoning (A header before it with Reasoning)
-#             - Give the Alternative Fit Suggestions (A header before it with "Alternative Fit Suggestions")
-#             - add horizontal line seperators between each part of the structure
-
-#             • Be terse yet clear.
-#             • Use bullet points inside “reasoning”.
-#             • Do not hallucinate information absent from the CV.
-
-            
-#             Resume text:
-#             {resume_text}
-#             """
-    
-#     content = [
-#         {
-#         "type": "text",
-#         "text": SYS_HR
-#         },
-         
-#         ]
-#     stream = send_llm_query_stream(content)
-#     return stream
 
 
 def generate_resume_report(job_description, resume_text, acceptance_threshold, rejection_threshold, borderline_threshold, scoring_rubric):
@@ -976,41 +892,7 @@ def get_batch_status_helper(batch_job_id):
 
 
 
-# def parse_resume_report(markdown_text):
-#     # Extract Name
-#     name_match = re.search(r"Name:\s*(.+)", markdown_text)
-#     name = name_match.group(1).strip() if name_match else None
-
-#     # Extract Total Score (from Score Table)
-#     total_score_match = re.search(
-#         r"\|\s*\*\*Total\*\*\s*\|\s*\*\*100\*\*\s*\|\s*\*\*(\d+(?:\.\d+)?)\*\*\s*\|",
-#         markdown_text
-#     )
-#     total_score = float(total_score_match.group(1)) if total_score_match else None
-
-#     # Extract Decision (from Decision section)
-#     decision_match = re.search(
-#         r"### Decision\s*\n\s*\*\*(.+?)\*\*",
-#         markdown_text,
-#         flags=re.DOTALL
-#     )
-#     decision = decision_match.group(1).strip() if decision_match else None
-
-#     # Extract Reasoning (from Reasoning section)
-#     reasoning_match = re.search(
-#         r"### Reasoning\s*\n(.+?)(?=\n---|\Z)",
-#         markdown_text,
-#         flags=re.DOTALL
-#     )
-#     reasoning_text = reasoning_match.group(1).strip() if reasoning_match else None
-
-#     return {
-#         "name": name,
-#         "total_score": total_score,
-#         "decision": decision,
-#         "reasoning": reasoning_text
-#     }
-
+#
 
 def parse_resume_report(markdown_text):
     # Extract Name

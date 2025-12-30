@@ -65,6 +65,7 @@ class Chat(ChatBase):
     id: int
     resumes: List[Resume] = []
     batch: Optional[Batch] = None
+    activeBatchState: Optional[str] = None
 
     class Config:
         from_attributes = True
